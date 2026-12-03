@@ -10,6 +10,7 @@ export interface StructuredChatRequest<T> {
   user: string
   signal?: AbortSignal
   timeoutMs?: number
+  projectModelId?: string | null
 }
 
 /**
@@ -26,7 +27,7 @@ export async function callStructuredChat<T>(
   request: StructuredChatRequest<T>
 ): Promise<T | null> {
   if(!usageContext.getStore())return usageContext.run({db,cfg},()=>callStructuredChat(db,cfg,request))
-  const chat = resolveChatConfig(db, cfg)
+  const chat = resolveChatConfig(db, cfg, request.projectModelId)
   if (!chat.configured || !chat.key || !chat.model) return null
 
   const ctrl = new AbortController()
@@ -53,7 +54,7 @@ export async function callStructuredChat<T>(
           { role: 'user', content: request.user }
         ]
       })
-    }, {source:'knowledge_reasoning',model:chat.model})
+    }, {source:usageContext.getStore()?.source === 'project_conversation' ? 'project_conversation' : 'knowledge_reasoning',model:chat.model})
     if (!response.ok) {await response.body?.cancel();return null}
     const json = await response.json() as {
       choices?: Array<{ message?: { content?: string | null } }>

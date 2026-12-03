@@ -1,3 +1,4 @@
+import { ORGANIZATION_EXPERT_VERSION } from './organization-experts.js'
 import type { FastifyInstance } from 'fastify'
 import type { AuthedRequest } from '../auth/jwt.js'
 import { requireAdmin } from '../auth/jwt.js'
@@ -75,6 +76,7 @@ export function registerBootstrapRoutes(app: FastifyInstance): void {
 
     return reply.send(ok({
       apiVersion: 1,
+      organizationExperts: { version: ORGANIZATION_EXPERT_VERSION },
       projectCollaboration: { version: 3, memberSearch: true, memberRoles: true, idempotentCreate: true, taskIdentity: true },
       clientReporting: { version: 1, heartbeatIntervalSeconds:60, endpoint:'/api/v1/client/heartbeat' },
       publication: { mode: 'automatic-safety', humanApprovalRequired: false },

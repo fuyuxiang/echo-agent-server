@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { readFileSync } from 'node:fs'
 
+export const ProjectModelId = z.string().trim().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]*$/)
+
 const EnvBoolean = z.union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
   .transform((value) => value === true || value === 'true' || value === '1')
 
@@ -36,6 +38,7 @@ const Schema = z.object({
   chatModel: z.string().optional(),
   chatBaseUrl: z.string().optional(),
   chatKey: z.string().optional(),
+  projectChatModels: z.array(ProjectModelId).max(40).default([]),
 
   // 远端嵌入/精排(不配则用本地 ONNX 或降级实现)
   embedUrl: z.string().optional(),
@@ -140,6 +143,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     chatModel: env.ECHO_CHAT_MODEL,
     chatBaseUrl: env.ECHO_CHAT_BASE_URL,
     chatKey: secretValue(env, 'ECHO_CHAT_KEY'),
+    projectChatModels: env.ECHO_PROJECT_CHAT_MODELS?.split(',').map(model => model.trim()).filter(Boolean),
     embedUrl: env.ECHO_EMBED_URL,
     embedKey: secretValue(env, 'ECHO_EMBED_KEY'),
     rerankUrl: env.ECHO_RERANK_URL,

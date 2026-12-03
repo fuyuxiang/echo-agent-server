@@ -35,6 +35,7 @@ import { probeAntivirus } from './security/content-scanner.js'
 import { registerKnowledgeAskRoutes } from './routes/knowledge-ask.js'
 import { registerKnowledgeContextRoutes } from './routes/knowledge-context.js'
 import { registerSkillRoutes } from './routes/skills.js'
+import { registerOrganizationExpertRoutes } from './routes/organization-experts.js'
 import { registerKnowledgeLibraryRoutes } from './routes/knowledge-library.js'
 import { registerMcpRoutes } from './mcp.js'
 import { registerWeb } from './web.js'
@@ -255,6 +256,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance {
   registerDocsRoutes(app)
   registerDocumentSubmissionRoutes(app)
   registerSkillRoutes(app)
+  registerOrganizationExpertRoutes(app)
   registerKnowledgeLibraryRoutes(app)
   registerPromotionRoutes(app)
   registerMemoryRoutes(app)

@@ -262,6 +262,19 @@ const DANGEROUS_COMMANDS: Array<[RegExp, string]> = [
   [/\bnc\s+[^\n]{0,100}-e\b|\/dev\/tcp\/|powershell[^\n]{0,100}-enc(?:odedcommand)?\b/i, '反向 Shell/编码执行']
 ]
 
+export async function scanExpertDefinition(data: Buffer, cfg: Config): Promise<ScanReport> {
+  const findings: ScanFinding[] = []
+  const text = data.toString('utf8')
+  if (data.includes(0)) findings.push(finding('EXPERT_BINARY_CONTENT', 'critical', '专家定义包含无效文本'))
+  for (const [pattern, label] of SECRET_PATTERNS) {
+    if (pattern.test(text)) findings.push(finding('EXPERT_SECRET', 'critical', `检测到疑似 ${label}`))
+  }
+  for (const [pattern, label] of DANGEROUS_COMMANDS) {
+    if (pattern.test(text)) findings.push(finding('EXPERT_DANGEROUS_COMMAND', 'critical', label))
+  }
+  return commonReport('skill', data, 'text/plain', findings, cfg)
+}
+
 export async function scanSkillPackage(data: Buffer, cfg: Config): Promise<ScanReport> {
   const findings: ScanFinding[] = []
   let zip: JSZip

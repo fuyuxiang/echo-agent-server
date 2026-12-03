@@ -85,6 +85,23 @@ describe('user gateway lifecycle and accounting', () => {
         expect(rows.every(r => r.user_id === aliceId && r.total_tokens === 140)).toBe(true);
         expect(rows[1].source).toBe('knowledge_reasoning');
     });
+    it('meters an approved project model on the existing upstream and rejects an unapproved choice before making a call', async () => {
+        const cfg = { ...app.deps.cfg, projectChatModels: ['approved-project-model'] };
+        const send = (projectModelId: string) => usageContext.run({
+            db, cfg, userId: aliceId, taskId: 'project-job', source: 'project_conversation'
+        }, () => callStructuredChat(db, cfg, {
+            schema: z.object({ ok: z.boolean() }), system: 'test', user: 'test', projectModelId
+        }));
+        expect(await send('unapproved-project-model')).toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(await send('approved-project-model')).toEqual({ ok: true });
+        const call = vi.mocked(fetch).mock.calls[0];
+        expect(call[0]).toBe('https://upstream.invalid/v1/chat/completions');
+        expect(JSON.parse(call[1]?.body as string).model).toBe('approved-project-model');
+        expect(db.prepare('SELECT user_id,task_id,source,model,total_tokens FROM model_calls').get()).toEqual({
+            user_id: aliceId, task_id: 'project-job', source: 'project_conversation', model: 'approved-project-model', total_tokens: 140
+        });
+    });
     it('isolates usage and exports by live user, keeps historical department attribution', async () => {
         db.prepare("INSERT INTO groups(id,name,created_at) VALUES('d','研发',0)").run();
         db.prepare("UPDATE users SET department_id='d' WHERE id=?").run(aliceId);

@@ -19,8 +19,8 @@ export interface EffectiveChatConfig {
   credentialError: boolean
 }
 
-/** Resolve the one chat configuration used by health checks and all callers. */
-export function resolveChatConfig(db: DB, cfg: Config): EffectiveChatConfig {
+/** Resolve centrally configured credentials and an optional approved project model. */
+export function resolveChatConfig(db: DB, cfg: Config, projectModelId?: string | null): EffectiveChatConfig {
   const row = db.prepare(
     `SELECT chat_provider AS chatProvider,
             chat_model AS chatModel,
@@ -40,8 +40,10 @@ export function resolveChatConfig(db: DB, cfg: Config): EffectiveChatConfig {
     }
   }
 
-  const model = row?.chatModel?.trim() || cfg.chatModel?.trim() || null
-  const source = row ? 'database' : model || key ? 'environment' : 'none'
+  const defaultModel = row?.chatModel?.trim() || cfg.chatModel?.trim() || null
+  const model = projectModelId == null ? defaultModel
+    : projectModelId === defaultModel || cfg.projectChatModels.includes(projectModelId) ? projectModelId : null
+  const source = row ? 'database' : defaultModel || key ? 'environment' : 'none'
   const baseUrl = row
     ? row.chatBaseUrl?.trim() || 'https://api.openai.com/v1'
     : cfg.chatBaseUrl?.trim() || 'https://api.openai.com/v1'
@@ -54,4 +56,11 @@ export function resolveChatConfig(db: DB, cfg: Config): EffectiveChatConfig {
     source,
     credentialError
   }
+}
+
+/** Ids only. Approved project models use the organization's existing gateway. */
+export function organizationProjectModels(db: DB, cfg: Config): string[] {
+  const chat = resolveChatConfig(db, cfg)
+  if (!chat.configured || !chat.model) return []
+  return [...new Set([chat.model, ...cfg.projectChatModels])]
 }

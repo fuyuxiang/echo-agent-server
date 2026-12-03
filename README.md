@@ -44,6 +44,7 @@ npm run dev
 |---|---|
 | `ECHO_JWT_SECRET` / `ECHO_MASTER_KEY` | JWT 签名与服务端凭据加密；必填。 |
 | `ECHO_CHAT_MODEL/BASE_URL/KEY` | 新部署的聊天模型；后台数据库配置优先于环境变量。 |
+| `ECHO_PROJECT_CHAT_MODELS` | 可选。逗号分隔的额外项目模型 ID，必须由同一组织模型网关支持。项目管理员可为 Echo、专家及项目问答选择。现有价格表仅为组织默认模型计价，按成本阻断的策略会拒绝未计价模型。 |
 | `ECHO_EMBED_MODEL/DIM/URL` | 模型默认 `embed-pro`、1024 维；项目环境模板配置 `http://123.56.188.16:8088/v1/embeddings`，无需 Key。未配 URL 时仅有开发用 hash 降级。 |
 | `ECHO_RERANK_MODEL/URL` | 模型默认 `rerank-pro`；项目环境模板配置 `http://123.56.188.16:8088/v1/rerank`，无需 Key。未配 URL 时仅有词汇分数降级。 |
 | `ECHO_OCR_URL/KEY` | 可选的独立 OCR multipart 接口；未配置时复用已配置的 M3 图片理解。 |

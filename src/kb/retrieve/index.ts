@@ -35,6 +35,8 @@ export interface RetrieveRequest {
   scopeIds?: string[]
   /** Current repository/project identity used to prioritize applicable experience. */
   workspaceRef?: string
+  /** Internal audience restriction for answers published to a shared project. */
+  maximumClearance?: number
 }
 
 export interface Citation {
@@ -116,6 +118,7 @@ export class Retriever {
   async retrieve(userId: string, req: RetrieveRequest): Promise<RetrieveResponse> {
     const t0 = Date.now()
     const ctx = loadAccessContext(this.deps.db, userId)
+    if (req.maximumClearance !== undefined) ctx.clearance = Math.min(ctx.clearance, req.maximumClearance)
 
     // 无可见 scope(用户被禁用或不属于任何组且无 org scope):直接空结果。
     if (ctx.scopeIds.length === 0) {

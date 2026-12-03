@@ -231,7 +231,7 @@ describe('team project ownership, grounded handoff and live scope authorization'
 
 it('advertises collaboration capabilities and searches active non-member candidates without granting project access',async()=>{
  const caps=await request('a','GET','/api/v1/projects/capabilities')
- expect(caps.json().data).toMatchObject({version:5,projectComments:true,decisionRevisions:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectDeletion:true})
+ expect(caps.json().data).toMatchObject({version:6,projectConversation:true,projectComments:true,decisionRevisions:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectDeletion:true})
  const p=await create(),base=`/api/v1/projects/${p.id}`
  const bootstrap=(await request('a','GET','/api/v1/client/bootstrap')).json().data
  expect(bootstrap.projectCollaboration.version).toBe(3)
