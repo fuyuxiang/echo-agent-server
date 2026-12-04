@@ -1,3 +1,19 @@
+import type { DocStatus } from '../types'
+
+export const documentStates: Record<DocStatus, { color: string; label: string }> = {
+  pending: { color: 'default', label: '排队中' },
+  parsing: { color: 'processing', label: '解析中' },
+  chunking: { color: 'processing', label: '分块中' },
+  embedding: { color: 'processing', label: '索引中' },
+  ready: { color: 'success', label: '可检索' },
+  failed: { color: 'error', label: '处理失败' },
+  archived: { color: 'default', label: '已归档' },
+}
+
+export function documentStatus(status: DocStatus) {
+  return documentStates[status] ?? { color: 'default', label: status }
+}
+
 export function fmtBytes(n: number): string {
   if (!n) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB']

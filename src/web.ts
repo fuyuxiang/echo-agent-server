@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
 
@@ -38,7 +38,17 @@ export function registerWeb(app: FastifyInstance, warn?: (m: string) => void, bu
       }
       return payload
     })
-    await scope.register(staticPlugin, { root, prefix: '/', wildcard: false })
+    await scope.register(staticPlugin, {
+      root,
+      prefix: '/',
+      wildcard: false,
+      setHeaders(reply, filename) {
+        // Vite 的文件名包含内容哈希。深链接刷新可直接复用已加载的分块。
+        if (dirname(filename) === join(root, 'assets') && /-[\w-]{8}\.(?:js|css)$/.test(basename(filename))) {
+          reply.header('cache-control', 'public, max-age=31536000, immutable')
+        }
+      },
+    })
 
 
     // SPA 路由回退:/documents、/review 这些路径在磁盘上没有对应文件,

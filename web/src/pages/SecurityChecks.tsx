@@ -1,5 +1,6 @@
+import DataPanel from '../components/DataPanel'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Button, Card, Col, Descriptions, Drawer, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tag, message } from 'antd'
+import { Alert, Button, Descriptions, Drawer, Form, Input, Modal, Select, Space, Table, Tag, message } from 'antd'
 import { Link, useSearchParams } from 'react-router-dom'
 import client from '../api/client'
 import ScanReport from '../components/ScanReport'
@@ -19,15 +20,14 @@ export default function SecurityChecks({defaultKind,assetId}:{defaultKind?:strin
  return <Space direction="vertical" size={16} style={{width:'100%'}}>
   <p className="echo-help">共享内容通过安全检查后自动发布。已拦截内容保持隔离；归档检查记录不会放行内容，也不会中断检查服务故障的自动重试。</p>
   {error&&<Alert type="error" message="检查记录加载失败" action={<Button onClick={()=>void load()}>重试</Button>}/>}
-  {data&&!assetId&&<Row className="echo-metrics" gutter={[16,16]}>{[['需要恢复 / 跟进',data.summary.attention??0],['自动处理中',data.summary.processing??0],['已隔离',data.summary.isolated??0],['已发布',data.summary.published??0]].map(([title,value])=><Col key={title} xs={12} xl={6}><Card><Statistic title={title} value={value}/></Card></Col>)}</Row>}
-  <div className="echo-section-top"><Space wrap><Select aria-label="处置范围" style={{width:160}} value={view} onChange={v=>{setView(v);setPage(1)}} options={[{value:'attention',label:'需要恢复或跟进'},{value:'isolated',label:'已隔离记录'},{value:'all',label:'全部检查记录'},{value:'archived',label:'已归档记录'}]}/>{!defaultKind&&<Select allowClear placeholder="全部内容类型" style={{width:160}} value={kind} onChange={v=>{setKind(v);setPage(1)}} options={Object.entries(kinds).map(([value,label])=>({value,label}))}/>}<Select allowClear placeholder="全部检查状态" style={{width:150}} value={status} onChange={v=>{setStatus(v);setPage(1)}} options={Object.entries(statuses).map(([value,label])=>({value,label}))}/></Space><Button loading={loading} onClick={()=>void load()}>刷新</Button></div>
+  <DataPanel toolbar={<div className="echo-section-top"><Space wrap><Select aria-label="处置范围" style={{width:184}} value={view} onChange={v=>{setView(v);setPage(1)}} options={[{value:'attention',label:data?.summary.attention ? `需恢复或跟进 (${data.summary.attention})` : '需恢复或跟进'},{value:'isolated',label:data?.summary.isolated ? `已隔离 (${data.summary.isolated})` : '已隔离'},{value:'all',label:'全部检查记录'},{value:'archived',label:'已归档记录'}]}/>{!defaultKind&&<Select allowClear placeholder="全部内容类型" style={{width:160}} value={kind} onChange={v=>{setKind(v);setPage(1)}} options={Object.entries(kinds).map(([value,label])=>({value,label}))}/>}<Select allowClear placeholder="全部检查状态" style={{width:150}} value={status} onChange={v=>{setStatus(v);setPage(1)}} options={Object.entries(statuses).map(([value,label])=>({value,label}))}/></Space><Button loading={loading} onClick={()=>void load()}>刷新</Button></div>}>
   <Table rowKey={r=>`${r.kind}-${r.id}`} scroll={{x:900}} loading={loading} dataSource={data?.items??[]} locale={{emptyText:view==='attention'?'当前没有需要恢复或跟进的安全异常':assetId?'此文档暂无独立检查记录，可查看版本与处理记录':'暂无符合条件的检查记录'}} pagination={{current:page,pageSize:25,total:data?.total??0,onChange:setPage,showSizeChanger:false}} columns={[
    {title:'内容',render:(_:unknown,r:any)=><Space direction="vertical" size={0}><strong>{r.title}</strong><small className="echo-muted">{kinds[r.kind]}</small></Space>},
    {title:'提交人',render:(_:unknown,r:any)=><Link to={`/users/${r.submitter_id}`}>{r.submitterName}</Link>},{title:'范围',dataIndex:'scopeName'},
    {title:'安全检查',dataIndex:'scan_status',render:(s:string)=><Tag color={s==='passed'?'success':s==='failed'?'error':'default'}>{statuses[s]??s}</Tag>},
    {title:'处置状态',render:(_:unknown,r:any)=>dispositionLabel(r)}, {title:'提交时间',dataIndex:'created_at',render:fmtTime},
    {title:'',render:(_:unknown,r:any)=><Button type="link" onClick={()=>setDetail(r)}>检查详情</Button>}
-  ]}/>
+  ]}/></DataPanel>
   <Drawer title="安全检查与处置" open={!!detail} onClose={()=>setDetail(null)} width={680}>{detail&&<Space direction="vertical" size={20} style={{width:'100%'}}>
    <Descriptions bordered size="small" column={1} items={[{key:'title',label:'内容',children:detail.title},{key:'state',label:'发布状态',children:publication(detail)},{key:'disposition',label:'处置状态',children:dispositionLabel(detail)},{key:'retry',label:'计划自动重试',children:fmtTime(detail.auto_retry_at)},{key:'note',label:'处置说明',children:detail.dispositionNote??detail.review_note??'—'}]}/>
    {assetLink(detail)&&<Link to={assetLink(detail)!}>查看关联知识</Link>}

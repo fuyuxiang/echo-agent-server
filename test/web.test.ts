@@ -23,6 +23,7 @@ function buildDist(root: string): string {
   mkdirSync(join(dist, 'assets'), { recursive: true })
   writeFileSync(join(dist, 'index.html'), '<!doctype html><title>admin</title>')
   writeFileSync(join(dist, 'assets', 'app.js'), 'console.log(1)')
+  writeFileSync(join(dist, 'assets', 'app-Ab1cd_23.js'), 'console.log(2)')
   return dist
 }
 
@@ -104,6 +105,20 @@ describe('静态托管', () => {
   it('入口 HTML 不缓存，升级后刷新会获取新入口', async()=>{
     const app=await appWithStatic(buildDist(dir))
     for(const url of ['/','/index.html','/users/123'])expect((await app.inject({url})).headers['cache-control']).toBe('no-store')
+    await app.close()
+  })
+
+  it('仅长期缓存带内容哈希的构建资源', async () => {
+    const app = await appWithStatic(buildDist(dir))
+    for (const [url, status, immutable] of [
+      ['/assets/app-Ab1cd_23.js', 200, true],
+      ['/assets/app.js', 200, false],
+      ['/assets/missing-Ab1cd_23.js', 404, false],
+    ] as const) {
+      const response = await app.inject({ url })
+      expect(response.statusCode).toBe(status)
+      expect(response.headers['cache-control']?.includes('immutable') ?? false).toBe(immutable)
+    }
     await app.close()
   })
 

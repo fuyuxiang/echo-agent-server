@@ -1,5 +1,30 @@
 import client from './client';
-export const getWorkspace = (): Promise<any> => client.get('/api/v1/admin/workspace');
+import type { DocStatus } from '../types';
+
+interface WorkspaceSummary {
+    documents: { ready: number | null };
+    memories: { total: number; expired: number | null };
+    operations: {
+        safetyPending: number;
+        safetyFailed: number;
+        isolated: number;
+        activeUsers: number;
+        failedJobs: number;
+        unsettledCalls: number;
+        openMaintenance: number;
+    };
+    recent: { id: string; title: string; status: DocStatus; updatedAt: number }[];
+    quality?: { total: number; feedback: number; cited?: { answers: number } };
+    model?: {
+        calls: number;
+        successful: number;
+        connection: { success: number; checkedAt: number } | null;
+    };
+    coverage?: { reported: number; total: number };
+    updatedAt?: number;
+}
+
+export const getWorkspace = (): Promise<WorkspaceSummary> => client.get('/api/v1/admin/workspace');
 export const getUsage = (params: Record<string, unknown>): Promise<any> => client.get('/api/v1/usage', { params });
 export const exportUsage = (params: Record<string, unknown>): Promise<Blob> => client.get('/api/v1/usage/export', { params, responseType: 'blob' });
 export const getKeys = (userId?:string): Promise<any> => client.get('/api/v1/api-keys',{params:{userId}});
@@ -11,7 +36,18 @@ export const deleteQuota = (id: string): Promise<any> => client.delete(`/api/v1/
 export const getGatewaySettings = (): Promise<any> => client.get('/api/v1/gateway/settings');
 export const putGatewaySettings = (body: unknown): Promise<any> => client.put('/api/v1/gateway/settings', body);
 export const testModel = (): Promise<any> => client.post('/api/v1/admin/model-config/test');
-export const getJobs = (params: unknown): Promise<any> => client.get('/api/v1/admin/jobs', { params });
+export interface ProcessingJob {
+    id: string;
+    docId: string;
+    title: string;
+    stage: string;
+    state: 'queued' | 'running' | 'failed' | 'done';
+    attempts: number;
+    lastError: string | null;
+    updatedAt: number;
+}
+
+export const getJobs = (params: { page: number; state?: ProcessingJob['state'] }): Promise<{ items: ProcessingJob[]; total: number }> => client.get('/api/v1/admin/jobs', { params });
 export const retryJob = (id: string): Promise<any> => client.post(`/api/v1/admin/jobs/${id}/retry`);
 export const getDevices = (): Promise<any> => client.get('/api/v1/admin/devices');
 export const revokeDevice = (userId: string, deviceId: string): Promise<any> => client.post('/api/v1/admin/devices/revoke', { userId, deviceId });

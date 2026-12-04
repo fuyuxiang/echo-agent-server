@@ -1,10 +1,12 @@
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useEffect, useState, useCallback } from 'react'
 import {
   Table, Button, Modal, Form, Input, Select, Tag, Space, Switch, message,
   Popconfirm, Tooltip,
 } from 'antd'
 import { PlusOutlined, KeyOutlined, DisconnectOutlined } from '@ant-design/icons'
+import DataPanel from '../components/DataPanel'
+import { RefreshButton, RemoteError } from '../components/PageFeedback'
 import * as api from '../api'
 import type { User, Group, Role } from '../types'
 import { fmtRelative } from '../utils/format'
@@ -24,7 +26,11 @@ const CLEARANCE = [
 
 export default function Users() {
   const nav=useNavigate()
-  const [keyword,setKeyword]=useState(''),[status,setStatus]=useState<string>(),[department,setDepartment]=useState<string>()
+  const [search] = useSearchParams()
+  const [keyword, setKeyword] = useState('')
+  const [status, setStatus] = useState<string | undefined>(search.get('status') ?? undefined)
+  const [department, setDepartment] = useState<string>()
+  const [error, setError] = useState('')
   const [users, setUsers] = useState<User[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [loading, setLoading] = useState(false)
@@ -34,10 +40,13 @@ export default function Users() {
 
   const load = useCallback(async () => {
     setLoading(true)
+    setError('')
     try {
       const [u, g] = await Promise.all([api.listUsers(), api.listGroups()])
       setUsers(u)
       setGroups(g)
+    } catch {
+      setError('请检查服务连接后重试。')
     } finally {
       setLoading(false)
     }
@@ -129,7 +138,7 @@ export default function Users() {
                 void load()
               }}
             >
-              <Button size="small" type="link" danger icon={<DisconnectOutlined />} />
+              <Button size="small" type="link" danger aria-label={`强制 ${r.displayName} 下线`} icon={<DisconnectOutlined />} />
             </Popconfirm>
           </Tooltip>
         </Space>
@@ -138,19 +147,19 @@ export default function Users() {
   ]
 
   return (
-    <>
-      <p className="echo-help">成员通过桌面端使用知识与模型。点击成员姓名，集中管理权限、密钥、配额和设备。</p>
-      <Space className="echo-toolbar" wrap>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-          新建成员
-        </Button>
+    <div className="echo-stack">
+      <RemoteError error={error} title="成员列表加载失败" reload={() => void load()} />
+      <DataPanel toolbar={<div className="echo-section-top"><Space wrap>
         <Input.Search allowClear placeholder="搜索姓名或用户名" style={{width:240}} onSearch={setKeyword}/>
         <Select allowClear placeholder="全部部门" style={{width:170}} value={department} onChange={setDepartment} options={groups.map(g=>({value:g.id,label:g.name}))}/>
         <Select allowClear placeholder="全部状态" style={{width:130}} value={status} onChange={setStatus} options={[{value:'active',label:'启用'},{value:'disabled',label:'禁用'}]}/>
+        <RefreshButton reload={() => void load()} loading={loading} />
       </Space>
+      <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建成员</Button>
+      </div>}>
+      <Table locale={{ emptyText: error ? '列表加载失败' : '暂无符合条件的成员' }} scroll={{ x: 900 }} rowKey="id" loading={loading} columns={columns} dataSource={users.filter(u=>(!keyword||`${u.displayName} ${u.username}`.toLowerCase().includes(keyword.toLowerCase()))&&(!status||u.status===status)&&(!department||u.departmentId===department))} pagination={{pageSize:20,showTotal:n=>`共 ${n} 位成员`}} />
 
-      <Table scroll={{ x: 900 }} rowKey="id" loading={loading} columns={columns} dataSource={users.filter(u=>(!keyword||`${u.displayName} ${u.username}`.toLowerCase().includes(keyword.toLowerCase()))&&(!status||u.status===status)&&(!department||u.departmentId===department))} pagination={{pageSize:20,showTotal:n=>`共 ${n} 位成员`}} />
-
+      </DataPanel>
       <CreateModal
         open={createOpen}
         groups={groups}
@@ -164,7 +173,7 @@ export default function Users() {
         onClose={() => setEditing(null)}
         onDone={() => { setEditing(null); void load() }}
       />
-    </>
+    </div>
   )
 }
 

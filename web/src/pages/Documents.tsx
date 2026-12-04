@@ -1,33 +1,31 @@
 import { useSearchParams } from 'react-router-dom'
+import DataPanel from '../components/DataPanel'
+import { RefreshButton, RemoteError } from '../components/PageFeedback'
 import DocumentDetail from '../components/DocumentDetail'
 import client from '../api/client'
 import { useEffect, useState, useCallback, useRef } from 'react'
 import {
-  Table, Button, Upload, Modal, Form, Select, Input, Tag, Space, Progress,
+  Table, Button, Upload, Modal, Form, Select, Input, Tag, Space,
   Tooltip, Popconfirm, message, Alert, Tabs, Dropdown,
 } from 'antd'
 import { MoreOutlined, UploadOutlined, InboxOutlined, DownloadOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd/es/upload/interface'
 import * as api from '../api'
 import type { DocumentItem, DocStatus, Scope } from '../types'
-import { fmtBytes, fmtTime } from '../utils/format'
+import { documentStates, documentStatus, fmtBytes, fmtTime } from '../utils/format'
 import SecurityChecks from './SecurityChecks'
-
-const STATUS_META: Record<DocStatus, { color: string; label: string }> = {
-  pending: { color: 'default', label: '排队中' },
-  parsing: { color: 'processing', label: '解析中' },
-  chunking: { color: 'processing', label: '分块中' },
-  embedding: { color: 'processing', label: '索引中' },
-  ready: { color: 'success', label: '可检索' },
-  failed: { color: 'error', label: '失败' },
-  archived: { color: 'default', label: '已归档' },
-}
 
 const IN_PROGRESS: DocStatus[] = ['pending', 'parsing', 'chunking', 'embedding']
 
 export default function Documents() {
   const [search,setSearch]=useSearchParams()
-  useEffect(()=>{const id=search.get('docId');if(id)void api.getDoc(id).then(setDetail).catch(()=>{})},[search.get('docId')])
+  const docId = search.get('docId')
+  useEffect(() => {
+    if (!docId) return
+    let active = true
+    void api.getDoc(docId).then(doc => { if (active) setDetail(doc) }).catch(() => {})
+    return () => { active = false }
+  }, [docId])
   const [detail,setDetail]=useState<DocumentItem|null>(null)
   const [statusFilter,setStatusFilter]=useState<string|undefined>(search.get('status')??undefined)
   const [selected,setSelected]=useState<React.Key[]>([])
@@ -39,7 +37,8 @@ export default function Documents() {
   const [scopeFilter, setScopeFilter] = useState<string | undefined>()
   const [keyword, setKeyword] = useState('')
   const [tagFilter, setTagFilter] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [uploadOpen, setUploadOpen] = useState(false)
   const [section, setSection] = useState('library')
   const [preview, setPreview] = useState<{ id: string; title: string; text: string; nextSeq: number | null; hasMore: boolean } | null>(null)
@@ -49,6 +48,7 @@ export default function Documents() {
   const load = useCallback(async () => {
     const request=++sequence.current
     setLoading(true)
+    setError('')
     try {
       const res = await api.listDocs({
         page,
@@ -61,7 +61,7 @@ export default function Documents() {
       })
       if(request===sequence.current){setItems(res.items);setTotal(res.total)}
     } catch {
-      // Shared client presents the error. Filters and selection stay available for retry.
+      if (request === sequence.current) setError('请检查服务连接后重试。')
     } finally {
       if(request===sequence.current)setLoading(false)
     }
@@ -69,12 +69,12 @@ export default function Documents() {
 
   useEffect(()=>{setSelected([])},[page,scopeFilter,keyword,tagFilter,statusFilter])
   useEffect(() => { void load() }, [load])
-  useEffect(() => { void api.listScopes().then(items => setScopes(items.filter(s => s.kind !== 'personal'))) }, [])
+  useEffect(() => { void api.listScopes().then(items => setScopes(items.filter(s => s.kind !== 'personal'))).catch(() => {}) }, [])
 
   // 摄取是异步的,不轮询的话管理员会以为卡住了。只在确实有进行中的文档时轮询,
   // 空闲页面不该一直打服务端。
   useEffect(() => {
-    const busy = items.some((d) => IN_PROGRESS.includes(d.status))
+    const busy = !error && items.some((d) => IN_PROGRESS.includes(d.status))
     if (!busy) {
       if (timer.current) { clearInterval(timer.current); timer.current = null }
       return
@@ -84,7 +84,7 @@ export default function Documents() {
     return () => {
       if (timer.current) { clearInterval(timer.current); timer.current = null }
     }
-  }, [items, load])
+  }, [items, load, error])
 
   const openPreview = async (doc: DocumentItem): Promise<void> => {
     setPreviewLoading(true)
@@ -160,7 +160,7 @@ export default function Documents() {
       dataIndex: 'status',
       width: 150,
       render: (s: DocStatus, r: DocumentItem) => {
-        const meta = STATUS_META[s]
+        const meta = documentStatus(s)
         if (s === 'failed') {
           // 失败原因必须能看到 —— 扫描件缺文本层是最常见的一种,
           // 不显示原因管理员只会反复重试。
@@ -168,15 +168,6 @@ export default function Documents() {
             <Tooltip title={r.failReason ?? '未知原因'}>
               <Tag color="error" style={{ cursor: 'help' }}>失败 ⓘ</Tag>
             </Tooltip>
-          )
-        }
-        if (IN_PROGRESS.includes(s)) {
-          const idx = IN_PROGRESS.indexOf(s)
-          return (
-            <Space direction="vertical" size={2} style={{ width: 120 }}>
-              <Tag color={meta.color}>{meta.label}</Tag>
-              <Progress percent={Math.round(((idx + 1) / 5) * 100)} size="small" showInfo={false} />
-            </Space>
           )
         }
         return <Tag color={meta.color}>{meta.label}</Tag>
@@ -206,10 +197,10 @@ export default function Documents() {
         { key: 'history', label: '安全检查记录' },
       ]} />
       {section === 'history' ? <SecurityChecks defaultKind="document" /> : <>
-      <Space className="echo-toolbar" wrap>
-        <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>
-          上传文档
-        </Button>
+      <div className="echo-stack">
+      <RemoteError error={error} title="文档列表加载失败" reload={() => void load()} />
+      <DataPanel toolbar={<div className="echo-section-top">
+      <Space wrap>
         <Select
           allowClear
           placeholder="按可见范围筛选"
@@ -227,19 +218,21 @@ export default function Documents() {
           style={{ width: 220 }}
           onSearch={(v) => { setKeyword(v); setPage(1) }}
         />
-        <Select allowClear placeholder="全部状态" style={{width:140}} value={statusFilter} onChange={v=>{setStatusFilter(v);setPage(1);setSelected([])}} options={Object.entries(STATUS_META).map(([value,m])=>({value,label:m.label}))}/>
-        <Button onClick={()=>void load()}>刷新</Button>
+        <Select allowClear placeholder="全部状态" style={{width:140}} value={statusFilter} onChange={v=>{setStatusFilter(v);setPage(1);setSelected([])}} options={Object.entries(documentStates).map(([value,m])=>({value,label:m.label}))}/>
+        <RefreshButton loading={loading && items.length === 0} reload={() => void load()} />
         {tagFilter && (
           <Tag closable onClose={() => { setTagFilter(''); setPage(1) }}>
             标签：{tagFilter}
           </Tag>
         )}
       </Space>
-
-      {selected.length>0&&<Space style={{marginBottom:16}}><span>已选 {selected.length} 份</span><Button onClick={async()=>{const results=await Promise.allSettled(selected.map(id=>api.reindexDoc(String(id))));const failed=results.filter(x=>x.status==='rejected').length;Modal.info({title:'批量操作结果',content:`成功 ${results.length-failed} 份，失败 ${failed} 份。失败项请单独查看原因后重试。`});setSelected([]);void load()}}>批量重建</Button><Popconfirm title="批量下线所选文档？" onConfirm={async()=>{const results=await Promise.allSettled(selected.map(id=>api.deleteDoc(String(id))));const failed=results.filter(x=>x.status==='rejected').length;Modal.info({title:'批量操作结果',content:`成功 ${results.length-failed} 份，失败 ${failed} 份`});setSelected([]);void load()}}><Button danger>批量下线</Button></Popconfirm></Space>}
+      <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>上传文档</Button>
+      </div>}
+      selection={selected.length > 0 && <Space wrap><span>已选 {selected.length} 份</span><Button onClick={async()=>{const results=await Promise.allSettled(selected.map(id=>api.reindexDoc(String(id))));const failed=results.filter(x=>x.status==='rejected').length;Modal.info({title:'批量操作结果',content:`成功 ${results.length-failed} 份，失败 ${failed} 份。失败项请单独查看原因后重试。`});setSelected([]);void load()}}>批量重建</Button><Popconfirm title="批量下线所选文档？" onConfirm={async()=>{const results=await Promise.allSettled(selected.map(id=>api.deleteDoc(String(id))));const failed=results.filter(x=>x.status==='rejected').length;Modal.info({title:'批量操作结果',content:`成功 ${results.length-failed} 份，失败 ${failed} 份`});setSelected([]);void load()}}><Button danger>批量下线</Button></Popconfirm></Space>}>
       <Table
         scroll={{ x: 820 }}
         rowKey="id"
+        locale={{ emptyText: !error ? '暂无符合条件的文档' : '列表加载失败' }}
         loading={loading}
         columns={columns}
         rowSelection={{selectedRowKeys:selected,onChange:setSelected,preserveSelectedRowKeys:false}}
@@ -252,6 +245,8 @@ export default function Documents() {
           onChange: setPage,
         }}
       />
+      </DataPanel>
+      </div>
 
       <UploadModal
         open={uploadOpen}

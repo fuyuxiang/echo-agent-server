@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Collapse, Descriptions, Form, Input, InputNumber, Select, Space, Spin, Tag, message } from 'antd'
+import { Alert, Button, Card, Collapse, Descriptions, Form, Input, InputNumber, Select, Space, Tag, message } from 'antd'
+import { LoadingState } from '../components/PageFeedback'
 import GatewaySettings from '../components/GatewaySettings'
 import * as api from '../api'
 import * as ops from '../api/operations'
@@ -7,11 +8,11 @@ import type { ModelConfig as Cfg } from '../types'
 import { fmtTime } from '../utils/format'
 
 export default function ModelConfig(){
- const [form]=Form.useForm(),[cfg,setCfg]=useState<Cfg|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(false)
+ const [form]=Form.useForm(),[cfg,setCfg]=useState<Cfg|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(false)
  const embed=Form.useWatch('embedModel',form),embedChanged=!!cfg&&!!embed&&embed!==cfg.embedModel
  const load=async()=>{setLoading(true);setError(false);try{const c=await api.getModelConfig();setCfg(c);form.setFieldsValue({chatProvider:c.chatProvider??'openai-compatible',chatModel:c.chatModel??'',chatBaseUrl:c.chatBaseUrl??'',embedModel:c.embedModel??'embed-pro',embedDim:c.embedDim??1024,rerankModel:c.rerankModel??'',vlmModel:c.vlmModel??''})}catch{setError(true)}finally{setLoading(false)}}
  useEffect(()=>{void load()},[])
- if(loading&&!cfg)return <Spin/>
+ if(loading&&!cfg)return <LoadingState label="正在加载模型配置…" />
  if(error&&!cfg)return <Alert type="error" message="模型配置加载失败" action={<Button onClick={()=>void load()}>重试</Button>}/>
  const check=(cfg as any)?.connectionCheck
  return <Space direction="vertical" size={20} style={{width:'100%'}}>

@@ -1,11 +1,13 @@
 import SearchTest from './SearchTest'
+import MaintenanceList from '../components/MaintenanceList'
+import { LoadingState, RemoteError } from '../components/PageFeedback'
+import { useRemote } from '../hooks/useRemote'
 import * as ops from '../api/operations'
 import { message, Button, Modal, Tabs } from 'antd'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Maintenance } from './Operations'
-import { useEffect, useState, useCallback } from 'react'
+import { useState } from 'react'
 import {
-  Card, Row, Col, Statistic, Table, Segmented, Space, Empty, Alert, Tag, Spin,
+  Card, Row, Col, Statistic, Table, Segmented, Space, Alert, Tag,
 } from 'antd'
 import * as api from '../api'
 import type { QualityOverview } from '../types'
@@ -20,9 +22,18 @@ import { fmtPercent, fmtTime } from '../utils/format'
  */
 export default function Quality() {
   const [params, setParams] = useSearchParams()
-  return <Tabs activeKey={['maintenance','test'].includes(params.get('tab')??'')?params.get('tab')!:'analysis'} onChange={key => setParams(key === 'maintenance' ? { tab: key } : {})} items={[
+  const tab = params.get('tab')
+  return <Tabs activeKey={tab === 'maintenance' || tab === 'test' ? tab : 'analysis'}
+    onChange={key => {
+      const next = new URLSearchParams(params)
+      if (key !== 'maintenance') next.delete('taskId')
+      if (key === 'analysis') next.delete('tab')
+      else next.set('tab', key)
+      setParams(next)
+    }}
+    items={[
     { key: 'analysis', label: '质量分析', children: <QualityAnalysis /> },
-    { key: 'maintenance', label: '维护清单', children: <Maintenance /> },
+    { key: 'maintenance', label: '维护清单', children: <MaintenanceList /> },
     { key:'test',label:'检索验证',children:<SearchTest/> },
   ]} />
 }
@@ -31,28 +42,17 @@ function QualityAnalysis() {
   const nav=useNavigate()
   const createTask=(question:string)=>Modal.confirm({title:'创建知识维护任务？',content:question,onOk:async()=>{const task=await ops.createMaintenance({question});message.success(task.dedup?'已有未关闭的维护事项，已定位':'已创建维护事项');nav(`/quality?tab=maintenance&taskId=${task.id}`)}})
   const [days, setDays] = useState(30)
-  const [data, setData] = useState<QualityOverview | null>(null)
-  const [loading, setLoading] = useState(false)
+  const { data, loading, error, reload } = useRemote(() => api.getQuality(days), [days])
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      setData(await api.getQuality(days))
-    } finally {
-      setLoading(false)
-    }
-  }, [days])
-
-  useEffect(() => { void load() }, [load])
-
-  if (loading && !data) return <Spin />
-  if (!data) return <Empty />
+  if (loading && !data) return <LoadingState label="正在加载质量数据…" />
+  if (!data) return <RemoteError error={error} reload={() => void reload()} />
 
   const agenticHigh = data.agenticRate > 0.25
   const unansweredHigh = data.unansweredRate > 0.3
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <RemoteError error={error} reload={() => void reload()} title="更新失败，当前显示上次加载的数据" />
       <Segmented
         value={days}
         onChange={(v) => setDays(v as number)}

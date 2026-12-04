@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { Credentials, Workspace, Usage } from './Operations'
+import { Credentials, Usage } from './Operations'
+import Workspace from './Workspace'
+import Jobs from './Jobs'
 import * as ops from '../api/operations'
 import { clearAuth, saveAuth } from '../store/auth'
-vi.mock('../api/operations',()=>({getKeys:vi.fn(),createKey:vi.fn(),getWorkspace:vi.fn(),getUsage:vi.fn()}))
+vi.mock('../api/operations',()=>({getKeys:vi.fn(),createKey:vi.fn(),getWorkspace:vi.fn(),getUsage:vi.fn(),getJobs:vi.fn(),retryJob:vi.fn()}))
 vi.mock('../api',()=>({listUsers:vi.fn(async()=>[]),listGroups:vi.fn(async()=>[])}))
 beforeEach(()=>{
  vi.resetAllMocks();clearAuth();saveAuth({accessToken:'test',refreshToken:'test',user:{id:'u',username:'admin',displayName:'管理员',role:'admin',clearance:0,groups:[],scopes:[]}})
@@ -33,13 +35,27 @@ describe('new administration workflows',()=>{
   expect(screen.getByText('全部用户')).toBeInTheDocument()
   expect(screen.getByText('尚无可估算费用',{exact:false})).toBeInTheDocument()
  })
+ it('shows the backend processing stage and failure reason before retry',async()=>{
+  vi.mocked(ops.getJobs).mockResolvedValue({total:1,items:[
+    {id:'job',docId:'doc',title:'知识原件',stage:'embed',state:'failed',attempts:1,lastError:'索引服务异常',updatedAt:Date.now()},
+  ]})
+  vi.mocked(ops.retryJob).mockResolvedValue({})
+  render(<MemoryRouter initialEntries={['/jobs?state=failed']}><Jobs/></MemoryRouter>)
+  expect(await screen.findByRole('link',{name:'知识原件'})).toHaveAttribute('href','/documents?docId=doc')
+  expect(screen.getByText('索引')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button',{name:/详\s*情/}))
+  expect(screen.getByText('最近一次错误')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button',{name:'重试任务'}))
+  await waitFor(()=>expect(ops.retryJob).toHaveBeenCalledWith('job'))
+ })
  it('shows automatic safety work without a human approval task',async()=>{
-  vi.mocked(ops.getWorkspace).mockResolvedValue({documents:{ready:0,failed:0},memories:{total:0,expired:0},pending:{memories:1,documents:2,skills:3},recent:[],operations:{activeUsers:2,failedJobs:0,unsettledCalls:0,openMaintenance:0,safetyPending:6,safetyFailed:0}})
+  vi.mocked(ops.getWorkspace).mockResolvedValue({documents:{ready:0},memories:{total:0,expired:0},recent:[],operations:{activeUsers:2,isolated:0,failedJobs:0,unsettledCalls:0,openMaintenance:0,safetyPending:6,safetyFailed:0}})
   render(<MemoryRouter><Workspace/></MemoryRouter>)
   expect((await screen.findAllByText('6')).length).toBeGreaterThan(0)
   expect(screen.queryByText('待办审核')).not.toBeInTheDocument()
   expect(screen.queryByText('我的提交')).not.toBeInTheDocument()
   expect(screen.queryByText('通知中心')).not.toBeInTheDocument()
-  expect(screen.getByText('管理快捷入口')).toBeInTheDocument()
+  expect(screen.getByText('当前没有需要人工处理的事项')).toBeInTheDocument()
+  expect(screen.queryByText('文档处理失败')).not.toBeInTheDocument()
  })
 })

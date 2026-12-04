@@ -1,3 +1,4 @@
+import DataPanel from './DataPanel'
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag, message } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
@@ -26,13 +27,13 @@ export default function MaintenanceList(){
  return <Space direction="vertical" size={16} style={{width:'100%'}}>
   <p className="echo-help">管理员跟进知识盲区和负反馈，关联补充材料，完成复测后关闭。成员通过桌面端反馈问题或补充知识。</p>
   {error&&<Alert type="error" message="维护清单加载失败" action={<Button onClick={()=>void load()}>重试</Button>}/>}
-  <div className="echo-section-top"><Space><Button type="primary" icon={<PlusOutlined/>} onClick={()=>open({})}>新建维护事项</Button><Select allowClear placeholder="全部状态" style={{width:150}} value={state} onChange={setState} options={Object.entries({open:'待处理',working:'处理中',verified:'复测通过',closed:'已关闭'}).map(([value,label])=>({value,label}))}/></Space><Button icon={<ReloadOutlined/>} loading={loading} onClick={()=>void load()}>刷新</Button></div>
+  <DataPanel toolbar={<div className="echo-section-top"><Space><Button type="primary" icon={<PlusOutlined/>} onClick={()=>open({})}>新建维护事项</Button><Select allowClear placeholder="全部状态" style={{width:150}} value={state} onChange={setState} options={Object.entries({open:'待处理',working:'处理中',verified:'复测通过',closed:'已关闭'}).map(([value,label])=>({value,label}))}/></Space><Button icon={<ReloadOutlined/>} loading={loading} onClick={()=>void load()}>刷新</Button></div>}>
   <Table scroll={{x:800}} rowKey="id" loading={loading} dataSource={items.filter(x=>!state||x.state===state)} pagination={{pageSize:15}} columns={[
    {title:'需要解决的问题',dataIndex:'question'}, {title:'负责管理员',render:(_:unknown,x:any)=><Space direction="vertical" size={0}><span>{x.ownerName??'待认领'}</span>{x.ownerName&&!x.ownerCanManage&&<Tag color="warning">需重新指派管理员</Tag>}</Space>},
    {title:'关联知识',render:(_:unknown,x:any)=>x.resultAsset?.title??(x.result_asset_id?'原关联内容已不可用':'尚未关联')},
    {title:'状态',dataIndex:'state',render:(s:string,row:any)=><Tag color={s==='verified'?'success':s==='closed'?'default':'processing'}>{row.closure_reason==='no_action'?'无需维护':({open:'待处理',working:'处理中',verified:'复测通过',closed:'已关闭'} as any)[s]}</Tag>},
    {title:'更新时间',dataIndex:'updated_at',render:fmtTime},{title:'',render:(_:unknown,x:any)=><Button type="link" onClick={()=>open(x)}>查看与处理</Button>}
-  ]}/>
+  ]}/></DataPanel>
   <Modal title={editing?.id?'知识维护与复测':'新建维护事项'} open={!!editing} onCancel={close} width={680} confirmLoading={saving} okButtonProps={{disabled:editing?.state==='closed'&&status==='closed'}} okText="保存" onOk={()=>form.submit()}>
    <Form form={form} layout="vertical" onFinish={async values=>{setSaving(true);try{
     const {assetValue,verificationNote,...fields}=values

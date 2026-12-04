@@ -13,8 +13,8 @@ import * as ops from '../api/operations'
 import client from '../api/client'
 import { saveAuth } from '../store/auth'
 
-vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),listGroups:vi.fn(),getQuality:vi.fn()}))
-vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getMaintenance:vi.fn(),getUsage:vi.fn()}))
+vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),listGroups:vi.fn(),getQuality:vi.fn(),retrieve:vi.fn()}))
+vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getMaintenance:vi.fn(async()=>[]),getUsage:vi.fn()}))
 vi.mock('../api/client',()=>({default:{get:vi.fn(),post:vi.fn()}}))
 const renderPage=(element:React.ReactNode,path='/')=>render(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>)
 beforeEach(()=>{
@@ -73,6 +73,23 @@ describe('complete administration journeys',()=>{
   expect(await screen.findByText('暂无问答记录')).toBeInTheDocument()
   expect(screen.queryByText('正常')).not.toBeInTheDocument()
   expect(screen.getAllByText('—').length).toBeGreaterThan(2)
+ })
+ it('opens retrieval verification from the quality tab and retries the submitted question',async()=>{
+  vi.mocked(api.retrieve).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+    chunks:[], memories:[], diagnostics:{ bm25Hits:0, vecHits:0, fusedCandidates:0, rerankMs:0, rerankSkipped:true, totalMs:12 },
+  })
+  renderPage(<Quality/>,'/quality?tab=maintenance')
+  fireEvent.click(screen.getByRole('tab',{name:'检索验证'}))
+  const question=await screen.findByRole('textbox',{name:'验证问题'})
+  expect(screen.queryByText('执行诊断')).not.toBeInTheDocument()
+  fireEvent.change(question,{target:{value:' 设备校验 '}})
+  fireEvent.click(screen.getByRole('button',{name:'开始检索'}))
+  expect(await screen.findByText('检索失败')).toBeInTheDocument()
+  fireEvent.change(question,{target:{value:'下一条问题'}})
+  fireEvent.click(screen.getByRole('button',{name:/重\s*试/}))
+  expect(await screen.findByText('未找到相关知识')).toBeInTheDocument()
+  expect(api.retrieve).toHaveBeenLastCalledWith({query:'设备校验',limit:8,multiHop:false})
+  expect(screen.getByText('执行诊断')).toBeInTheDocument()
  })
  it('shows partial installation failures as readable receipts rather than claiming a complete rollout',async()=>{
   renderPage(<DeviceTable items={[{userId:'alice',deviceId:'dev',displayName:'小林',heartbeatAt:Date.now(),skillReceiptAt:Date.now(),skillReceiptsComplete:0,receiptJson:JSON.stringify([{skillId:'s',versionId:'v',name:'知识复核',version:'1.0',state:'failed',error:'包校验失败'}])}]} loading={false} reload={vi.fn()} />)

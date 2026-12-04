@@ -21,7 +21,7 @@ describe('automatic safety checks',()=>{
  it('uses the document filter in the embedded document checks view',async()=>{
   vi.mocked(client.get).mockResolvedValue({items:[],total:0,summary:{total:0,processing:0,failed:0,published:0}})
   render(<MemoryRouter><SecurityChecks defaultKind="document"/></MemoryRouter>)
-  expect(await screen.findByText('需要恢复 / 跟进')).toBeInTheDocument()
+  expect(await screen.findByText('全部检查记录')).toBeInTheDocument()
   expect(client.get).toHaveBeenCalledWith('/api/v1/admin/security-checks',{params:{kind:'document',status:undefined,view:'all',page:1,assetId:undefined}})
  })
 })

@@ -2,11 +2,11 @@ import RouteErrorBoundary from './components/RouteErrorBoundary'
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 
-const Workspace = lazy(() => import('./pages/Operations').then(m => ({default:m.Workspace})))
+const Workspace = lazy(() => import('./pages/Workspace'))
 const Usage = lazy(() => import('./pages/Operations').then(m => ({default:m.Usage})))
 const Credentials = lazy(() => import('./pages/Operations').then(m => ({default:m.Credentials})))
 const Quotas = lazy(() => import('./pages/Operations').then(m => ({default:m.Quotas})))
-const Jobs = lazy(() => import('./pages/Operations').then(m => ({default:m.Jobs})))
+const Jobs = lazy(() => import('./pages/Jobs'))
 const Clients = lazy(() => import('./pages/Operations').then(m => ({default:m.Clients})))
 const Skills = lazy(() => import('./pages/Operations').then(m => ({default:m.Skills})))
 const System = lazy(() => import('./pages/Operations').then(m => ({default:m.System})))

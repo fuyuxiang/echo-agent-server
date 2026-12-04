@@ -2,12 +2,15 @@ import * as ops from '../api/operations'
 import { useEffect, useState, useCallback } from 'react'
 import { Table, Button, Modal, Form, Input, Select, Space, Tag, message, Alert, Popconfirm } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
+import DataPanel from '../components/DataPanel'
+import { RefreshButton, RemoteError } from '../components/PageFeedback'
 import * as api from '../api'
 import type { Group } from '../types'
 
 export default function Groups() {
   const [groups, setGroups] = useState<Group[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [editing,setEditing]=useState<Group|null>(null)
   const [saving,setSaving]=useState(false)
   const [open, setOpen] = useState(false)
@@ -15,8 +18,11 @@ export default function Groups() {
 
   const load = useCallback(async () => {
     setLoading(true)
+    setError('')
     try {
       setGroups(await api.listGroups())
+    } catch {
+      setError('请检查服务连接后重试。')
     } finally {
       setLoading(false)
     }
@@ -48,22 +54,23 @@ export default function Groups() {
   ]
 
   return (
-    <>
+    <div className="echo-stack">
+      <RemoteError error={error} title="分组加载失败" reload={() => void load()} />
       <Alert
         type="info"
         showIcon
-        style={{ marginBottom: 16 }}
         message="分组决定知识的可见范围"
         description="子分组成员自动继承上级分组的知识可见性,反之不成立 —— 上级看不到子分组的专属内容。每个分组会自动创建一个同名可见性单元,文档上传时可选。"
       />
 
-      <Space className="echo-toolbar" wrap>
+      <DataPanel toolbar={<div className="echo-section-top">
+        <RefreshButton reload={() => void load()} loading={loading} />
         <Button type="primary" icon={<PlusOutlined />} onClick={() => {setEditing(null);form.resetFields();setOpen(true)}}>
           新建分组
         </Button>
-      </Space>
-
-      <Table scroll={{ x: 720 }} rowKey="id" loading={loading} columns={columns} dataSource={groups} pagination={false} />
+      </div>}>
+        <Table scroll={{ x: 720 }} rowKey="id" loading={loading} columns={columns} dataSource={groups} pagination={false} locale={{ emptyText: '暂无分组' }} />
+      </DataPanel>
 
       <Modal
         open={open}
@@ -103,6 +110,6 @@ export default function Groups() {
           </Form.Item>
         </Form>
       </Modal>
-    </>
+    </div>
   )
 }

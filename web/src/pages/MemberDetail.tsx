@@ -1,27 +1,42 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Spin, Statistic, Steps, Tabs, Tag, Typography } from 'antd'
-import { ArrowLeftOutlined, EditOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Statistic, Steps, Tabs, Tag, Typography } from 'antd'
+import { ArrowLeftOutlined, EditOutlined } from '@ant-design/icons'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import client from '../api/client'
 import * as api from '../api'
 import { getUser } from '../store/auth'
 import { EditModal } from './Users'
 import { Credentials, Quotas, Usage } from './Operations'
+import PageHeader from '../components/PageHeader'
+import { LoadingState, RefreshButton } from '../components/PageFeedback'
 import DeviceTable from '../components/DeviceTable'
 import type { Group } from '../types'
 
 export default function MemberDetail(){
- const {id}=useParams(),[search,setSearch]=useSearchParams(),[data,setData]=useState<any>(null),[groups,setGroups]=useState<Group[]>([]),[loading,setLoading]=useState(false),[error,setError]=useState(false),[editing,setEditing]=useState(false)
+ const {id}=useParams(),[search,setSearch]=useSearchParams(),[data,setData]=useState<any>(null),[groups,setGroups]=useState<Group[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(false),[editing,setEditing]=useState(false)
  const load=useCallback(async()=>{setLoading(true);setError(false);try{const [detail,groups]=await Promise.all([client.get(`/api/v1/admin/users/${id}/overview`),api.listGroups()]);setData(detail);setGroups(groups)}catch{setError(true)}finally{setLoading(false)}},[id])
  useEffect(()=>{void load()},[load])
  useEffect(()=>{if(editing||search.get('tab')!=='devices')return;const timer=setInterval(()=>void load(),30000);return()=>clearInterval(timer)},[load,editing,search]);
- if(loading&&!data)return <Spin/>
+ if(loading&&!data)return <LoadingState label="正在加载成员详情…" />
  if(error&&!data)return <Alert type="error" message="成员详情加载失败，或该成员已不存在" action={<Button onClick={()=>void load()}>重试</Button>}/>
  if(!data)return <Empty/>
  const user=data.user,tab=search.get('tab')??'permissions'
  const firstContact=data.devices.length>0,modelSynced=data.devices.some((x:any)=>x.configRevision===data.configRevision),reported=data.coverage.reported>0
- return <Space direction="vertical" size={20} style={{width:'100%'}}>
-  <div className="echo-member-heading"><Space direction="vertical"><Link to="/users"><ArrowLeftOutlined/> 返回成员列表</Link><div><h2>{user.displayName} <Tag>{user.username}</Tag><Tag color={user.status==='active'?'success':'default'}>{user.status==='active'?'账号启用':'账号禁用'}</Tag></h2><span className="echo-muted">{user.departmentName??'未设置主归属部门'} · {({admin:'管理员',curator:'知识维护',member:'成员'} as any)[user.role]}</span></div></Space><Space><Button icon={<ReloadOutlined/>} loading={loading} onClick={()=>void load()}>刷新</Button><Button type="primary" icon={<EditOutlined/>} onClick={()=>setEditing(true)}>编辑成员与权限</Button></Space></div>
+ return <div className="echo-stack echo-member-detail">
+  <Link to="/users" className="echo-back-link"><ArrowLeftOutlined/> 返回成员列表</Link>
+  <PageHeader
+    title={user.displayName}
+    description={<span className="echo-state-line">
+      <span>{user.username}</span>
+      <span>{user.departmentName ?? '未设置主归属部门'}</span>
+      <span>{({admin:'管理员',curator:'知识维护',member:'成员'} as Record<string, string>)[user.role]}</span>
+      <Tag color={user.status === 'active' ? 'success' : 'default'}>{user.status === 'active' ? '账号启用' : '账号禁用'}</Tag>
+    </span>}
+    actions={<>
+      <RefreshButton loading={loading} reload={() => void load()} />
+      <Button type="primary" icon={<EditOutlined />} onClick={() => setEditing(true)}>编辑成员与权限</Button>
+    </>}
+  />
   {error&&<Alert type="error" message="刷新失败，当前显示的是上次加载的数据" action={<Button onClick={()=>void load()}>重试</Button>}/>}
   <Row gutter={[16,16]} className="echo-metrics">{[['近 30 天实际 Token',data.summary.calls&&data.summary.knownCalls===0?'—':data.summary.totalTokens.toLocaleString('zh-CN')],['成功 / 总调用',`${data.summary.successfulCalls} / ${data.summary.calls}`],['待核对调用',data.summary.unsettled],['设备上报',`${data.coverage.reported} / ${data.coverage.total}`]].map(([title,value])=><Col xs={12} xl={6} key={title}><Card><Statistic title={title} value={value}/></Card></Col>)}</Row>
   {(search.get('welcome')==='1'||!firstContact)&&<Card title="客户端接入指引" className="echo-status-card">
@@ -38,5 +53,5 @@ export default function MemberDetail(){
    {key:'devices',label:'设备与同步',children:<DeviceTable items={data.devices} loading={loading} reload={load} policyVersion={data.policyVersion} configRevision={data.configRevision} showUser={false}/>},
   ]}/>
   <EditModal user={editing?user:null} groups={groups} isSelf={user.id===getUser()?.id} onClose={()=>setEditing(false)} onDone={()=>{setEditing(false);void load()}}/>
- </Space>
+ </div>
 }
