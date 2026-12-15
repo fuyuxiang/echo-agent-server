@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { securityRecords, securityAttention } from './security-checks.js';
 import { listDevices, deviceCoverage } from '../operations/devices.js';
 import { findKnowledgeAsset } from '../operations/knowledge-assets.js';
+import { knowledgeSummary } from '../operations/knowledge-summary.js';
 import JSZip from 'jszip';
 import { assetCount, createFullBackup } from '../operations/backup.js';
 import { deriveKey, decryptSecret } from '../crypto.js';
@@ -113,12 +114,11 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
             unsettledCalls: (db.prepare("SELECT COUNT(*) AS n FROM model_calls WHERE accounting_state IN ('unknown','partial')").get() as any).n,
             openMaintenance: (db.prepare("SELECT COUNT(*) AS n FROM maintenance_tasks WHERE state!='closed'").get() as any).n
         };
-        const since=Date.now()-30*86400000;
-        const questions=db.prepare(`SELECT COUNT(*) AS total,COALESCE(SUM(answered=1),0) AS answered,COALESCE(SUM(feedback IS NOT NULL),0) AS feedback FROM qa_events WHERE created_at>=?`).get(since) as any;
-        const cited=db.prepare(`SELECT COUNT(DISTINCT q.id) AS answers,COUNT(DISTINCT d.family_id) AS documents FROM qa_events q,json_each(q.cited_chunks) cited JOIN chunks ch ON ch.id=cited.value JOIN documents d ON d.id=ch.doc_id WHERE q.created_at>=? AND d.scope_id IN (${placeholders}) AND d.sensitivity<=?`).get(since,...ctx.scopeIds,ctx.clearance);
+        const updatedAt = Date.now();
+        const quality = knowledgeSummary(db, ctx, updatedAt);
         const model=db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(outcome='succeeded'),0) AS successful,COALESCE(SUM(total_tokens),0) AS tokens FROM model_calls WHERE started_at>=?`).get(Date.now()-86400000);
         const connection=db.prepare('SELECT success,http_status AS httpStatus,created_at AS checkedAt,message FROM model_connection_checks WHERE revision=? ORDER BY created_at DESC,rowid DESC LIMIT 1').get(settings(db).revision)??null;
-        return reply.send(ok({ documents: stats, memories, pending, recent, operations,quality:{...questions,cited,windowDays:30},model:{...(model as any),connection},coverage:deviceCoverage(listDevices(db)),updatedAt: Date.now() }));
+        return reply.send(ok({ documents: stats, memories, pending, recent, operations, quality, model:{...(model as any),connection},coverage:deviceCoverage(listDevices(db)), updatedAt }));
     });
     }
     app.get('/api/v1/admin/jobs', reviewer, async (req, reply) => {

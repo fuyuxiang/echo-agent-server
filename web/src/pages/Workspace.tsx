@@ -1,10 +1,11 @@
 import { Card } from 'antd'
 import {
   ApiOutlined, ArrowRightOutlined, CheckCircleOutlined, ClockCircleOutlined, FileTextOutlined,
-  RightOutlined, SafetyOutlined, SyncOutlined, ToolOutlined, UnorderedListOutlined, WalletOutlined,
+  RightOutlined, SafetyOutlined, SyncOutlined, UnorderedListOutlined, WalletOutlined,
 } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { getWorkspace } from '../api/operations'
+import KnowledgeOverview from '../components/KnowledgeOverview'
 import PageHeader from '../components/PageHeader'
 import { LoadingState, RefreshButton, RemoteError } from '../components/PageFeedback'
 import { useRemote } from '../hooks/useRemote'
@@ -19,7 +20,6 @@ export default function Workspace() {
     { title: '文档处理失败', count: data.operations.failedJobs, detail: '定位解析或索引失败原因', to: '/jobs?state=failed', icon: UnorderedListOutlined },
     { title: '到期经验待复核', count: data.memories.expired ?? 0, detail: '复核经验的适用范围和时效', to: '/memories?expired=true', icon: ClockCircleOutlined },
     { title: '模型用量待核对', count: data.operations.unsettledCalls, detail: '根据上游记录核对实际用量', to: '/usage?state=unsettled&tab=calls', icon: WalletOutlined },
-    { title: '知识维护事项', count: data.operations.openMaintenance, detail: '补充知识并记录复测结果', to: '/quality?tab=maintenance', icon: ToolOutlined },
   ].filter(task => task.count > 0) : []
   const connection = data?.model?.connection
   const verification = connection ? connection.success ? '验证通过' : '验证失败' : '尚未验证'
@@ -28,7 +28,7 @@ export default function Workspace() {
     <>
       <PageHeader
         title="工作台"
-        description="跟进异常，查看共享知识与模型服务的运行情况。"
+        description="查看知识问答与模型服务的运行情况，跟进待处理事项。"
         actions={
           <>
             {data?.updatedAt && <span className="echo-muted">更新于 {fmtTime(data.updatedAt)}</span>}
@@ -39,6 +39,7 @@ export default function Workspace() {
       <div className="echo-stack">
         <RemoteError error={error} reload={() => void reload()} title={data ? '刷新失败，当前显示上次加载的数据' : '工作台加载失败'} />
         {!data && loading && <LoadingState label="正在加载工作台…" />}
+        {data?.quality && data.quality.total > 0 && <KnowledgeOverview summary={data.quality} />}
         {data && (
           <div className="echo-workbench-grid">
             <div className="echo-stack">
@@ -106,12 +107,10 @@ export default function Workspace() {
                 <dl className="echo-workbench-facts">
                   <div><dt>可检索文档</dt><dd><Link to="/documents?status=ready">{formatNumber(data.documents.ready ?? 0)} 份</Link></dd></div>
                   <div><dt>在库经验</dt><dd><Link to="/memories">{formatNumber(data.memories.total)} 条</Link></dd></div>
+                  {data.quality?.total === 0 && (
+                    <div><dt>近 {data.quality.windowDays} 天</dt><dd className="echo-muted">暂无问答记录</dd></div>
+                  )}
                 </dl>
-                {data.quality && data.quality.total > 0 && (
-                  <div className="echo-workbench-card__footer">
-                    <Link to="/quality">近 30 天知识复用 <ArrowRightOutlined /></Link>
-                  </div>
-                )}
               </Card>
             </div>
           </div>

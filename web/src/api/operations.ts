@@ -1,6 +1,16 @@
 import client from './client';
 import type { DocStatus } from '../types';
 
+export interface KnowledgeSummary {
+    windowDays: number;
+    total: number;
+    answered: number;
+    feedback: number;
+    negative?: number;
+    cited: { answers: number; documents: number };
+    trend?: { day: string; total: number; answered: number }[];
+}
+
 interface WorkspaceSummary {
     documents: { ready: number | null };
     memories: { total: number; expired: number | null };
@@ -11,10 +21,9 @@ interface WorkspaceSummary {
         activeUsers: number;
         failedJobs: number;
         unsettledCalls: number;
-        openMaintenance: number;
     };
     recent: { id: string; title: string; status: DocStatus; updatedAt: number }[];
-    quality?: { total: number; feedback: number; cited?: { answers: number } };
+    quality?: KnowledgeSummary;
     model?: {
         calls: number;
         successful: number;
@@ -55,9 +64,6 @@ export const getSkills = (): Promise<any[]> => client.get('/api/v1/admin/skills'
 export const getSkillVersions = (id: string): Promise<any[]> => client.get(`/api/v1/admin/skills/${id}/versions`);
 export const disableSkill = (id: string, note: string): Promise<any> => client.post(`/api/v1/admin/skills/${id}/disable`, { note });
 export const rollbackSkill = (id: string, versionId: string, note: string): Promise<any> => client.post(`/api/v1/admin/skills/${id}/rollback`, { versionId, note });
-export const getMaintenance = (): Promise<any[]> => client.get('/api/v1/admin/maintenance');
-export const createMaintenance = (body: unknown): Promise<any> => client.post('/api/v1/admin/maintenance', body);
-export const patchMaintenance = (id: string, body: unknown): Promise<any> => client.patch(`/api/v1/admin/maintenance/${id}`, body);
 export const reconcile = (id: string, body: unknown): Promise<any> => client.post(`/api/v1/admin/usage/${id}/reconcile`, body);
 export const getDocVersions = (id: string): Promise<any> => client.get(`/api/v1/docs/${id}/versions`);
 export const uploadVersion = (id: string, file: File): Promise<any> => { const form = new FormData(); form.append('file', file); return client.post(`/api/v1/docs/${id}/new-version`, form); };

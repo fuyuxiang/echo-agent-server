@@ -48,10 +48,46 @@ describe('new administration workflows',()=>{
   fireEvent.click(screen.getByRole('button',{name:'重试任务'}))
   await waitFor(()=>expect(ops.retryJob).toHaveBeenCalledWith('job'))
  })
+ const workspace = {
+  documents: { ready: 0 }, memories: { total: 0, expired: 0 }, recent: [],
+  operations: { activeUsers: 2, isolated: 0, failedJobs: 0, unsettledCalls: 0, safetyPending: 6, safetyFailed: 0, openMaintenance: 4 },
+ }
+ const quality = { windowDays: 30, total: 0, answered: 0, feedback: 0, negative: 0, cited: { answers: 0, documents: 0 } }
+ it('shows knowledge use, coverage and daily counts with feedback as the negative rate denominator', async () => {
+  vi.mocked(ops.getWorkspace).mockResolvedValue({ ...workspace, quality: {
+   ...quality, total: 40, answered: 35, feedback: 10, negative: 1, cited: { answers: 26, documents: 7 },
+   trend: Array.from({ length: 30 }, (_, i) => ({
+    day: `2026-11-${String(i + 1).padStart(2, '0')}`, total: i < 20 ? 2 : 0, answered: i < 15 ? 2 : i < 20 ? 1 : 0,
+   })),
+  } })
+  render(<MemoryRouter><Workspace/></MemoryRouter>)
+  expect(await screen.findByRole('region', { name: '知识问答' })).toBeVisible()
+  expect(screen.getByText('87.5%')).toBeVisible()
+  expect(screen.getByText('5 次未解答')).toBeVisible()
+  expect(screen.getByText('涉及 26 次问答')).toBeVisible()
+  expect(screen.getByText('10.0%')).toBeVisible()
+  expect(screen.getByText('10 条反馈 · 覆盖 25.0%')).toBeVisible()
+  const day = screen.getByLabelText('2026-11-16 提问 2 次，已解答 1 次，未解答 1 次')
+  fireEvent.keyDown(day, { key: 'ArrowLeft' })
+  expect(screen.getByLabelText('2026-11-15 提问 2 次，已解答 2 次，未解答 0 次')).toHaveFocus()
+  expect(screen.queryByText('知识维护事项')).not.toBeInTheDocument()
+  expect(document.querySelector('a[href^="/quality"]')).toBeNull()
+ })
+ it('does not interpret absent feedback as a zero negative rate', async () => {
+  vi.mocked(ops.getWorkspace).mockResolvedValue({ ...workspace, quality: { ...quality, total: 3, answered: 2 } })
+  render(<MemoryRouter><Workspace/></MemoryRouter>)
+  expect(await screen.findByText('暂无反馈')).toBeVisible()
+  expect(screen.getByText('样本较少，仅供参考')).toBeVisible()
+  expect(screen.getByText('—')).toBeVisible()
+  expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
+ })
  it('shows automatic safety work without a human approval task',async()=>{
-  vi.mocked(ops.getWorkspace).mockResolvedValue({documents:{ready:0},memories:{total:0,expired:0},recent:[],operations:{activeUsers:2,isolated:0,failedJobs:0,unsettledCalls:0,openMaintenance:0,safetyPending:6,safetyFailed:0}})
+  vi.mocked(ops.getWorkspace).mockResolvedValue({ ...workspace, quality })
   render(<MemoryRouter><Workspace/></MemoryRouter>)
   expect((await screen.findAllByText('6')).length).toBeGreaterThan(0)
+  expect(screen.getByText('暂无问答记录')).toBeVisible()
+  expect(screen.queryByRole('region', { name: '知识问答' })).not.toBeInTheDocument()
+  expect(screen.queryByText('知识维护事项')).not.toBeInTheDocument()
   expect(screen.queryByText('待办审核')).not.toBeInTheDocument()
   expect(screen.queryByText('我的提交')).not.toBeInTheDocument()
   expect(screen.queryByText('通知中心')).not.toBeInTheDocument()

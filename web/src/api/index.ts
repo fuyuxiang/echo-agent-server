@@ -11,7 +11,6 @@ import type {
   IngestStatus,
   OrgMemory,
   ModelConfig,
-  QualityOverview,
   AuditLog,
   EnterprisePolicy,
 } from '../types'
@@ -188,36 +187,7 @@ export const patchMemory = (
 export const retireMemory = (id: string): Promise<unknown> =>
   client.delete(`/api/v1/memories/${id}`)
 
-// ── 检索(用于管理员自测知识库效果) ──────────────────────────────────────
-export const retrieve = (body: {
-  query: string
-  limit?: number
-  multiHop?: boolean
-}): Promise<{
-  chunks: {
-    chunkId: string
-    docId: string
-    docTitle: string
-    text: string
-    score: number
-    scopeKind: string
-    citation: { page: number | null; heading: string; startMs: number | null }
-    owner: { id: string; displayName: string } | null
-    stale: boolean
-  }[]
-  memories: { id: string; kind: string; content: string }[]
-  suggestAsk?: { userId: string; displayName: string; reason: string }[]
-  diagnostics: {
-    bm25Hits: number
-    vecHits: number
-    fusedCandidates: number
-    rerankMs: number
-    rerankSkipped: boolean
-    totalMs: number
-  }
-}> => client.post('/api/v1/retrieve', body)
-
-// ── 配置与质量 ────────────────────────────────────────────────────────────
+// ── 模型配置 ────────────────────────────────────────────────────────────
 export const getModelConfig = (): Promise<ModelConfig> => client.get('/api/v1/model-config')
 
 export const putModelConfig = (body: {
@@ -230,9 +200,6 @@ export const putModelConfig = (body: {
   rerankModel?: string
   vlmModel?: string
 }): Promise<unknown> => client.put('/api/v1/admin/model-config', body)
-
-export const getQuality = (days = 30): Promise<QualityOverview> =>
-  client.get('/api/v1/admin/quality/overview', { params: { days } })
 
 export const listAudit = (params: {
   action?: string

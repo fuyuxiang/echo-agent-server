@@ -3,12 +3,12 @@ import { Layout, Menu, Dropdown, Avatar, Breadcrumb, Button, Drawer, Grid, Toolt
 import type { MenuProps } from 'antd'
 import {
   UserOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
-  DownOutlined, SearchOutlined,
+  DownOutlined,
 } from '@ant-design/icons'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { loadAuth, clearAuth } from '../store/auth'
 import * as api from '../api'
-import { navigation, retrievalPath, workspace } from '../navigation'
+import { navigation, workspace } from '../navigation'
 import EchoBrand from './EchoBrand'
 import PageHeader from './PageHeader'
 import { LoadingState } from './PageFeedback'
@@ -27,7 +27,7 @@ const items: MenuProps['items'] = [
 
 export default function AppLayout() {
   const navigate = useNavigate()
-  const { pathname, search } = useLocation()
+  const { pathname } = useLocation()
   const auth = loadAuth()
   const content = useRef<HTMLElement>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -38,7 +38,6 @@ export default function AppLayout() {
   const selectedPath = isMember ? '/users' : pathname
   const group = navigation.find(item => item.pages.some(page => page.path === selectedPath))
   const page = group?.pages.find(item => item.path === selectedPath)
-  const verifying = selectedPath === '/quality' && new URLSearchParams(search).get('tab') === 'test'
   const [openKeys, setOpenKeys] = useState<string[]>(() => group ? [group.key] : [])
 
   useEffect(() => {
@@ -53,8 +52,8 @@ export default function AppLayout() {
   }, [pathname])
 
   useEffect(() => {
-    document.title = `${isMember ? '成员详情' : verifying ? '检索验证' : page?.title ?? workspace.title} · Echo Agent`
-  }, [isMember, page, verifying])
+    document.title = `${isMember ? '成员详情' : page?.title ?? workspace.title} · Echo Agent`
+  }, [isMember, page])
 
   const logout = async () => {
     try {
@@ -90,8 +89,8 @@ export default function AppLayout() {
   const trail = page ? [
     { title: <Link to={workspace.path}>工作台</Link> },
     { title: group?.label },
-    { title: isMember || verifying ? <Link to={page.path}>{page.title}</Link> : page.title },
-    ...(isMember || verifying ? [{ title: isMember ? '成员详情' : '检索验证' }] : []),
+    { title: isMember ? <Link to={page.path}>{page.title}</Link> : page.title },
+    ...(isMember ? [{ title: '成员详情' }] : []),
   ] : [{ title: workspace.title }]
 
   return (
@@ -128,11 +127,6 @@ export default function AppLayout() {
             <Breadcrumb items={trail} />
           </div>
           <div className="echo-header__actions">
-            <Tooltip title="检索验证">
-              <Link to={retrievalPath} className="echo-header-action" aria-label="检索验证" aria-current={verifying ? 'page' : undefined}>
-                <SearchOutlined /><span>检索验证</span>
-              </Link>
-            </Tooltip>
             <Dropdown
               trigger={['click']}
               placement="bottomRight"

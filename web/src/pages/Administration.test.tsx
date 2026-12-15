@@ -5,7 +5,6 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import ModelConfig from './ModelConfig'
 import MemberDetail from './MemberDetail'
 import Users, { DeleteMemberButton } from './Users'
-import Quality from './Quality'
 import DeviceTable from '../components/DeviceTable'
 import AppLayout from '../components/AppLayout'
 import RouteErrorBoundary from '../components/RouteErrorBoundary'
@@ -14,8 +13,8 @@ import * as ops from '../api/operations'
 import client from '../api/client'
 import { saveAuth } from '../store/auth'
 
-vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),previewUserDeletion:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn(),getQuality:vi.fn(),retrieve:vi.fn()}))
-vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getMaintenance:vi.fn(async()=>[]),getUsage:vi.fn()}))
+vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),previewUserDeletion:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn()}))
+vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getUsage:vi.fn()}))
 vi.mock('../api/client',()=>({default:{get:vi.fn(),post:vi.fn()}}))
 const renderPage=(element:React.ReactNode,path='/')=>render(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>)
 beforeEach(()=>{
@@ -131,6 +130,12 @@ describe('complete administration journeys',()=>{
   expect(screen.getByRole('menuitem',{name:/成员管理/})).toBeVisible()
   expect(screen.queryByRole('menuitem',{name:'审计日志'})).not.toBeInTheDocument()
  })
+ it('keeps only asset libraries in the knowledge menu and removes the verification shortcut',()=>{
+  renderPage(<AppLayout/>,'/documents')
+  for (const name of ['文档库','组织经验','技能库']) expect(screen.getByRole('menuitem',{name})).toBeVisible()
+  expect(screen.queryByRole('menuitem',{name:'质量改进'})).not.toBeInTheDocument()
+  expect(screen.queryByRole('link',{name:'检索验证'})).not.toBeInTheDocument()
+ })
  it('saves the edited upstream configuration before testing it and preserves edits when saving fails',async()=>{
   vi.mocked(api.getModelConfig).mockResolvedValue({configured:true,chatProvider:'openai-compatible',chatModel:'original-model',chatBaseUrl:'https://upstream/v1',embedModel:'embed',embedDim:1024,hasCredential:true,proxied:true})
   vi.mocked(api.putModelConfig).mockRejectedValueOnce(new Error('暂时离线')).mockResolvedValueOnce({updated:true} as any)
@@ -154,30 +159,6 @@ describe('complete administration journeys',()=>{
   expect(screen.getByText('使用桌面端；管理端仅管理员可登录')).toBeInTheDocument()
   expect(screen.getByText('全公司')).toBeInTheDocument()
   expect(screen.getByText('—')).toBeInTheDocument()
- })
- it('does not show zero negative feedback as satisfaction when no answers or feedback exist',async()=>{
-  vi.mocked(api.getQuality).mockResolvedValue({total:0,unansweredRate:0,negativeRate:0,agenticRate:0,feedbackCount:0,feedbackCoverage:0,latency:{avg:null,p50:null,p95:null},blindSpots:[],negativeTop:[],unusedDocs:[],docStats:[],contributions:[]} as any)
-  renderPage(<Quality/>)
-  expect(await screen.findByText('暂无问答记录')).toBeInTheDocument()
-  expect(screen.queryByText('正常')).not.toBeInTheDocument()
-  expect(screen.getAllByText('—').length).toBeGreaterThan(2)
- })
- it('opens retrieval verification from the quality tab and retries the submitted question',async()=>{
-  vi.mocked(api.retrieve).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
-    chunks:[], memories:[], diagnostics:{ bm25Hits:0, vecHits:0, fusedCandidates:0, rerankMs:0, rerankSkipped:true, totalMs:12 },
-  })
-  renderPage(<Quality/>,'/quality?tab=maintenance')
-  fireEvent.click(screen.getByRole('tab',{name:'检索验证'}))
-  const question=await screen.findByRole('textbox',{name:'验证问题'})
-  expect(screen.queryByText('执行诊断')).not.toBeInTheDocument()
-  fireEvent.change(question,{target:{value:' 设备校验 '}})
-  fireEvent.click(screen.getByRole('button',{name:'开始检索'}))
-  expect(await screen.findByText('检索失败')).toBeInTheDocument()
-  fireEvent.change(question,{target:{value:'下一条问题'}})
-  fireEvent.click(screen.getByRole('button',{name:/重\s*试/}))
-  expect(await screen.findByText('未找到相关知识')).toBeInTheDocument()
-  expect(api.retrieve).toHaveBeenLastCalledWith({query:'设备校验',limit:8,multiHop:false})
-  expect(screen.getByText('执行诊断')).toBeInTheDocument()
  })
  it('shows partial installation failures as readable receipts rather than claiming a complete rollout',async()=>{
   renderPage(<DeviceTable items={[{userId:'alice',deviceId:'dev',displayName:'小林',heartbeatAt:Date.now(),skillReceiptAt:Date.now(),skillReceiptsComplete:0,receiptJson:JSON.stringify([{skillId:'s',versionId:'v',name:'知识复核',version:'1.0',state:'failed',error:'包校验失败'}])}]} loading={false} reload={vi.fn()} />)

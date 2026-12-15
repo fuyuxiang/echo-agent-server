@@ -257,23 +257,6 @@ export interface EnterprisePolicy {
   updatedAt: number
 }
 
-export interface QualityOverview {
-  contributions?:{id:string;displayName:string;userDeleted: number;documents:number;memories:number;skills:number;citations:number}[]
-  windowDays: number
-  total: number
-  unansweredRate: number
-  feedbackCount?: number
-  feedbackCoverage?: number
-  negativeRate: number
-  // 超过 25% 说明客户端 router 判定过松,token 在浪费。
-  agenticRate: number
-  latency: { avg: number | null; p50: number | null; p95: number | null }
-  blindSpots: { question: string; n: number }[]
-  negativeTop: { question: string; feedback: string; createdAt: number }[]
-  unusedDocs: { id: string; title: string; createdAt: number }[]
-  docStats: { status: string; n: number }[]
-}
-
 export interface AuditLog {
   id: string
   actorId: string | null

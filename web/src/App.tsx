@@ -20,7 +20,6 @@ const MemberDetail = lazy(() => import('./pages/MemberDetail'))
 const Users = lazy(() => import('./pages/Users'))
 const Groups = lazy(() => import('./pages/Groups'))
 const ModelConfig = lazy(() => import('./pages/ModelConfig'))
-const Quality = lazy(() => import('./pages/Quality'))
 const Audit = lazy(() => import('./pages/Audit'))
 const EnterprisePolicy = lazy(() => import('./pages/EnterprisePolicy'))
 
@@ -59,14 +58,14 @@ export default function App() {
               <Route path="/groups" element={<Groups />} />
               <Route path="/clients" element={<Clients />} />
               <Route path="/enterprise-policy" element={<EnterprisePolicy />} />
-              <Route path="/quality" element={<Quality />} />
               <Route path="/jobs" element={<Jobs />} />
-              <Route path="/search" element={<Navigate to="/quality?tab=test" replace />} />
               <Route path="/audit" element={<Audit />} />
               <Route path="/system" element={<System />} />
               <Route path="/submissions" element={<Navigate to="/workspace" replace />} />
               <Route path="/notifications" element={<Navigate to="/workspace" replace />} />
-              <Route path="/maintenance" element={<Navigate to="/quality?tab=maintenance" replace />} />
+              <Route path="/quality" element={<Navigate to="/workspace" replace />} />
+              <Route path="/search" element={<Navigate to="/workspace" replace />} />
+              <Route path="/maintenance" element={<Navigate to="/workspace" replace />} />
               <Route path="/" element={<Navigate to="/workspace" replace />} />
             </Route>
           </Route>

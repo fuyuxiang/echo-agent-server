@@ -28,6 +28,48 @@ function rejected(id:string,scope=org){db.prepare(`INSERT INTO document_submissi
 function document(id:string,scope=org){const family=createDocumentFamily(db,{scopeId:scope,title:`制度 ${id}`,ownerId:adminId});db.prepare(`INSERT INTO documents(id,scope_id,title,source_type,content_hash,status,family_id,owner_id,fts_status,vector_status,created_at,updated_at)
  VALUES(?,?,'报销制度','txt',?,'ready',?,?,'ready','ready',1,1)`).run(id,scope,id,family,adminId);db.prepare('UPDATE document_families SET current_document_id=? WHERE id=?').run(id,family);return family}
 describe('administrator product workflows',()=>{
+ it('summarizes 30 Shanghai calendar days without returning questions or counting inaccessible citations', async () => {
+  const getSummary = async () => {
+   const res = await app.inject({ url: '/api/v1/admin/workspace', headers: headers() })
+   expect(res.statusCode).toBe(200)
+   return res.json().data.quality
+  }
+  const empty = await getSummary()
+  expect(empty).toMatchObject({ total: 0, answered: 0, feedback: 0, negative: 0 })
+  expect(empty.trend).toHaveLength(30)
+
+  document('public')
+  document('private', `personal-${memberId}`)
+  document('restricted')
+  db.prepare("UPDATE documents SET sensitivity=2 WHERE id='restricted'").run()
+  db.prepare('UPDATE users SET clearance=0 WHERE id=?').run(adminId)
+  const chunk = db.prepare(`INSERT INTO chunks(id,doc_id,scope_id,seq,text,created_at)
+    SELECT ?,id,scope_id,?,'test',1 FROM documents WHERE id=?`)
+  chunk.run('a', 0, 'public')
+  chunk.run('b', 1, 'public')
+  chunk.run('c', 0, 'private')
+  chunk.run('d', 0, 'restricted')
+  const first = Date.parse(empty.trend[0].day + 'T00:00:00+08:00')
+  const today = first + 29 * 86400000
+  const add = db.prepare(`INSERT INTO qa_events(id, user_id, question, answered, feedback, cited_chunks, created_at)
+    VALUES(?, ?, 'sensitive-question-text', ?, ?, ?, ?)`)
+  add.run('before', memberId, 1, 'helpful', '["a"]', first - 1)
+  add.run('first', memberId, 1, 'helpful', '["a","b"]', first)
+  add.run('late', memberId, 0, 'wrong', null, today - 1)
+  add.run('early', memberId, 1, 'not_helpful', '["a"]', today)
+  add.run('hidden', memberId, 1, null, '["c","d"]', today)
+  const summary = await getSummary()
+  expect(summary).toMatchObject({
+   windowDays: 30, total: 4, answered: 3, feedback: 3, negative: 2,
+   cited: { documents: 1, answers: 2 }
+  })
+  expect(summary.trend[0]).toMatchObject({ total: 1, answered: 1 })
+  expect(summary.trend[1]).toMatchObject({ total: 0, answered: 0 })
+  expect(summary.trend[28]).toMatchObject({ total: 1, answered: 0 })
+  expect(summary.trend[29]).toMatchObject({ total: 2, answered: 2 })
+  expect(JSON.stringify(summary)).not.toContain('sensitive-question-text')
+ })
+
  it('keeps private and above-clearance assets out of all quality document summaries and contribution counts',async()=>{
   document('shared-quality');document('private-quality',`personal-${memberId}`);document('secret-quality')
   db.prepare("UPDATE documents SET sensitivity=2 WHERE id='secret-quality'").run()
