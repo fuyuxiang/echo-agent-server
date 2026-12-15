@@ -54,6 +54,9 @@ export const updateUser = (
   },
 ): Promise<User> => client.patch(`/api/v1/admin/users/${id}`, body)
 
+export const deleteUser = (id: string): Promise<{ deleted: true }> =>
+  client.delete(`/api/v1/admin/users/${encodeURIComponent(id)}`)
+
 export const resetPassword = (id: string, password: string): Promise<unknown> =>
   client.post(`/api/v1/admin/users/${id}/password`, { password })
 

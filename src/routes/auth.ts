@@ -124,7 +124,8 @@ export function registerAuthRoutes(app: FastifyInstance): void {
           password
         ).catch(() => false)
 
-    if (!row || !passwordOk || row.status !== 'active') {
+    // 密码校验期间管理员可能已删除账号或撤销了全部凭证。
+    if (!row || !passwordOk || row.status !== 'active' || findById(db, row.id)?.tokenVersion !== row.tokenVersion) {
       throttle.recordFailure(key)
       app.audit(null, 'login_failed', username, { ip: req.ip })
       // 统一错误信息,不区分"不存在"与"密码错" —— 否则可枚举用户名。

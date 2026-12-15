@@ -103,7 +103,7 @@ export default function Users() {
     {
       title: '密级权限',
       dataIndex: 'clearance',
-      width: 100,
+      width: 112,
       render: (c: number) => CLEARANCE.find((x) => x.value === c)?.label ?? c,
     },
     {
@@ -115,14 +115,14 @@ export default function Users() {
     {
       title: '状态',
       dataIndex: 'status',
-      width: 90,
+      width: 98,
       render: (s: string) =>
         s === 'active' ? <Tag color="success">正常</Tag> : <Tag>已禁用</Tag>,
     },
     { title: '最近联系', dataIndex: 'lastSeenAt', width: 120, render: fmtRelative },
     {
       title: '操作',
-      width: 210,
+      width: 270,
       render: (_: unknown, r: User) => (
         <Space size={4}>
           <Button size="small" type="link" onClick={() => setEditing(r)}>编辑</Button>
@@ -141,6 +141,10 @@ export default function Users() {
               <Button size="small" type="link" danger aria-label={`强制 ${r.displayName} 下线`} icon={<DisconnectOutlined />} />
             </Popconfirm>
           </Tooltip>
+          <DeleteMemberButton user={r} compact onDeleted={() => {
+            setUsers(current => current.filter(user => user.id !== r.id))
+            void load()
+          }} />
         </Space>
       ),
     },
@@ -157,7 +161,7 @@ export default function Users() {
       </Space>
       <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建成员</Button>
       </div>}>
-      <Table locale={{ emptyText: error ? '列表加载失败' : '暂无符合条件的成员' }} scroll={{ x: 900 }} rowKey="id" loading={loading} columns={columns} dataSource={users.filter(u=>(!keyword||`${u.displayName} ${u.username}`.toLowerCase().includes(keyword.toLowerCase()))&&(!status||u.status===status)&&(!department||u.departmentId===department))} pagination={{pageSize:20,showTotal:n=>`共 ${n} 位成员`}} />
+      <Table locale={{ emptyText: error ? '列表加载失败' : '暂无符合条件的成员' }} scroll={{ x: 960 }} rowKey="id" loading={loading} columns={columns} dataSource={users.filter(u=>(!keyword||`${u.displayName} ${u.username}`.toLowerCase().includes(keyword.toLowerCase()))&&(!status||u.status===status)&&(!department||u.departmentId===department))} pagination={{pageSize:20,showTotal:n=>`共 ${n} 位成员`}} />
 
       </DataPanel>
       <CreateModal
@@ -177,6 +181,47 @@ export default function Users() {
   )
 }
 
+export function DeleteMemberButton({ user, compact, onDeleted }: {
+  user: User
+  compact?: boolean
+  onDeleted: () => void
+}) {
+  const [state, setState] = useState<'idle' | 'confirming' | 'deleting'>('idle')
+  const deleting = state === 'deleting'
+  const me = getUser()
+  if (me?.role !== 'admin' || user.id === me.id) return null
+
+  const remove = async () => {
+    setState('deleting')
+    try {
+      await api.deleteUser(user.id)
+    } catch {
+      // 请求拦截器已显示服务端给出的失败原因。
+      return
+    } finally {
+      setState('idle')
+    }
+    message.success('已删除组织成员')
+    onDeleted()
+  }
+
+  return <>
+    <Button danger type={compact ? 'link' : 'default'} size={compact ? 'small' : 'middle'}
+      aria-label={compact ? `删除成员 ${user.username}` : '删除成员'} onClick={() => setState('confirming')}>
+      {compact ? '删除' : '删除成员'}
+    </Button>
+    {state !== 'idle' && <Modal
+      open title="删除组织成员？" okText="确认删除" cancelText="取消"
+      okButtonProps={{ danger: true }} cancelButtonProps={{ disabled: deleting, autoFocus: true }}
+      confirmLoading={deleting} maskClosable={false} closable={!deleting} keyboard={!deleting}
+      onOk={remove} onCancel={() => setState('idle')}
+    >
+      <p style={{ overflowWrap: 'anywhere' }}>将从组织中删除 <strong>{user.displayName}（{user.username}）</strong>，并移出所有协作项目。所有登录会话和访问密钥将立即失效，个人和密钥配额将被清除。</p>
+      <p>历史贡献、用量和审计记录会保留。删除后无法恢复账号，同名新账号不会继承原有数据和权限。</p>
+    </Modal>}
+  </>
+}
+
 function CreateModal({
   open, groups, onClose, onDone,
 }: {
@@ -194,7 +239,7 @@ function CreateModal({
       title="新建成员"
       onCancel={onClose}
       confirmLoading={busy}
-      destroyOnClose
+      destroyOnHidden
       onOk={async () => {
         const v = await form.validateFields()
         setBusy(true)
@@ -283,7 +328,7 @@ export function EditModal({
       open={!!user}
       title={`编辑 ${user?.displayName ?? ''}`}
       onCancel={onClose}
-      destroyOnClose
+      destroyOnHidden
       onOk={async () => {
         const v = await form.validateFields()
         await api.updateUser(user!.id, {

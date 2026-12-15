@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { DB } from '../db/index.js'
 import { hashPassword } from '../crypto.js'
+import { revokeAllUserTokens } from '../auth/jwt.js'
+import { removeProjectMember } from './projects.js'
 
 export interface UserRow {
   id: string
@@ -24,20 +26,20 @@ const SELECT = `
 
 export function findByUsername(db: DB, username: string): (UserRow & { passwordHash: string }) | undefined {
   return db
-    .prepare(`SELECT ${SELECT}, password_hash AS passwordHash FROM users WHERE username = ?`)
+    .prepare(`SELECT ${SELECT}, password_hash AS passwordHash FROM users WHERE username = ? AND deleted_at IS NULL`)
     .get(username) as (UserRow & { passwordHash: string }) | undefined
 }
 
 export function findById(db: DB, id: string): UserRow | undefined {
-  return db.prepare(`SELECT ${SELECT} FROM users WHERE id = ?`).get(id) as UserRow | undefined
+  return db.prepare(`SELECT ${SELECT} FROM users WHERE id = ? AND deleted_at IS NULL`).get(id) as UserRow | undefined
 }
 
 export function listUsers(db: DB): UserRow[] {
-  return db.prepare(`SELECT ${SELECT} FROM users ORDER BY created_at`).all() as UserRow[]
+  return db.prepare(`SELECT ${SELECT} FROM users WHERE deleted_at IS NULL ORDER BY created_at`).all() as UserRow[]
 }
 
 export function countUsers(db: DB): number {
-  const r = db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }
+  const r = db.prepare('SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL').get() as { n: number }
   return r.n
 }
 
@@ -57,12 +59,12 @@ export async function createUser(db: DB, input: CreateUserInput): Promise<UserRo
   const now = Date.now()
   const hash = await hashPassword(input.password)
 
-  db.transaction(() => {
-    db.prepare(
+  return db.transaction(() => {
+    const user = db.prepare(
       `INSERT INTO users (id, username, display_name, email, password_hash,
-                          role, status, clearance, token_version, created_at)
-       VALUES (?,?,?,?,?,?,'active',?,1,?)`
-    ).run(
+                          role, status, clearance, token_version, created_at, department_id)
+       VALUES (?,?,?,?,?,?,'active',?,1,?,?) RETURNING ${SELECT}`
+    ).get(
       id,
       input.username,
       input.displayName ?? input.username,
@@ -70,11 +72,11 @@ export async function createUser(db: DB, input: CreateUserInput): Promise<UserRo
       hash,
       input.role ?? 'member',
       input.clearance ?? 0,
-      now
-    )
+      now,
+      input.departmentId || null
+    ) as UserRow
     // 每个服务端用户都有且只有一个个人云 Scope。物理 kind 仍为 team
     // （兼容 001 的 CHECK），v_effective_scopes 对外呈现 personal。
-    if(input.departmentId) db.prepare('UPDATE users SET department_id=? WHERE id=?').run(input.departmentId,id)
     const personalScopeId = `personal-${id}`
     db.prepare(
       "INSERT INTO scopes (id, kind, group_id, name) VALUES (?, 'team', NULL, ?)"
@@ -85,9 +87,8 @@ export async function createUser(db: DB, input: CreateUserInput): Promise<UserRo
     for (const gid of input.groupIds ?? []) {
       db.prepare('INSERT OR IGNORE INTO user_groups (user_id, group_id) VALUES (?,?)').run(id, gid)
     }
+    return user
   })()
-
-  return findById(db, id)!
 }
 
 export interface UpdateUserInput {
@@ -120,7 +121,7 @@ export function updateUser(db: DB, id: string, input: UpdateUserInput): UserRow 
   if (privilegeChanged) sets.push('token_version = token_version + 1')
 
   db.transaction(() => {
-    db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params, id)
+    db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ? AND deleted_at IS NULL`).run(...params, id)
     if (privilegeChanged) {
       db.prepare('DELETE FROM refresh_tokens WHERE user_id = ?').run(id)
     }
@@ -129,14 +130,40 @@ export function updateUser(db: DB, id: string, input: UpdateUserInput): UserRow 
   return findById(db, id)
 }
 
-export async function changePassword(db: DB, id: string, newPassword: string): Promise<void> {
+export function deleteUser(db: DB, id: string, actorId: string) {
+  return db.transaction(() => {
+    const user = findById(db, id)
+    if (!user) return 'missing'
+    if (id === actorId) return 'self'
+    if (db.prepare('SELECT 1 FROM projects WHERE owner_id = ? AND deleted_at IS NULL').get(id)) {
+      return 'project_owner'
+    }
+
+    // 释放登录名，保留原 ID 和显示名用于历史归属。同名新账号会创建新的个人空间。
+    db.prepare(`UPDATE users SET deleted_at = ?, status = 'disabled', username = ?,
+                password_hash = '', email = NULL, department_id = NULL WHERE id = ?`)
+      .run(Date.now(), `deleted-${randomUUID()}`, id)
+    revokeAllUserTokens(db, id)
+    db.prepare('DELETE FROM user_groups WHERE user_id = ?').run(id)
+    db.prepare(`DELETE FROM quota_rules WHERE (target_type = 'user' AND target_id = ?)
+                OR (target_type = 'key' AND target_id IN (SELECT id FROM api_keys WHERE user_id = ?))`).run(id, id)
+    const memberships = db.prepare(`SELECT p.id FROM projects p JOIN project_members m ON m.project_id = p.id
+                                    WHERE m.user_id = ? AND p.deleted_at IS NULL`).all(id) as { id: string }[]
+    for (const project of memberships) removeProjectMember(db, project.id, actorId, id)
+    return { username: user.username }
+  }).immediate()
+}
+
+export async function changePassword(db: DB, id: string, newPassword: string): Promise<boolean> {
   const hash = await hashPassword(newPassword)
-  db.transaction(() => {
-    db.prepare(
-      'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?'
+  return db.transaction(() => {
+    const result = db.prepare(
+      'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ? AND deleted_at IS NULL'
     ).run(hash, id)
+    if (!result.changes) return false
     // 改密码等于登出所有设备。
     db.prepare('DELETE FROM refresh_tokens WHERE user_id = ?').run(id)
+    return true
   })()
 }
 

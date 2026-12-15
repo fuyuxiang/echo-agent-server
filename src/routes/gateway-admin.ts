@@ -62,7 +62,7 @@ export function registerGatewayAdminRoutes(app: FastifyInstance): void {
         const userId=claims.role==='admin'?(req.query as {userId?:string}).userId:claims.sub;
         const rows = db.prepare(`SELECT k.id,k.user_id AS userId,u.display_name AS displayName,u.username,k.device_id AS deviceId,k.name,k.prefix,k.created_at AS createdAt,k.expires_at AS expiresAt,k.revoked_at AS revokedAt,k.last_used_at AS lastUsedAt,
     CASE WHEN k.revoked_at IS NOT NULL OR k.token_version!=u.token_version OR u.status!='active' THEN 'revoked' WHEN k.expires_at<=? THEN 'expired' ELSE 'active' END AS status
-    FROM api_keys k JOIN users u ON u.id=k.user_id ${userId ? 'WHERE k.user_id=?' : ''} ORDER BY k.created_at DESC LIMIT 2000`).all(Date.now(), ...(userId?[userId]:[]));
+    FROM api_keys k JOIN users u ON u.id=k.user_id AND u.deleted_at IS NULL ${userId ? 'WHERE k.user_id=?' : ''} ORDER BY k.created_at DESC LIMIT 2000`).all(Date.now(), ...(userId?[userId]:[]));
         reply.header('cache-control', 'no-store');
         return reply.send(ok({ items: rows, baseUrl: gatewayBaseUrl(db, `${req.protocol}://${req.host}`) }));
     });
@@ -127,7 +127,7 @@ export function registerGatewayAdminRoutes(app: FastifyInstance): void {
         const { where, args, q } = f;
         const summary = db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,COALESCE(SUM(cached_tokens),0) AS cachedTokens,SUM(CASE WHEN accounting_state!='complete' THEN 1 ELSE 0 END) AS unsettled,SUM(CASE WHEN outcome IN ('failed','interrupted') THEN 1 ELSE 0 END) AS failed FROM model_calls c WHERE ${where}`).get(...args);
         const costs = db.prepare(`SELECT currency,SUM(estimated_cost) AS estimatedCost,COUNT(*) AS pricedCalls FROM model_calls c WHERE ${where} AND estimated_cost IS NOT NULL GROUP BY currency`).all(...args);
-        const rankings = db.prepare(`SELECT c.user_id AS userId,MAX(c.user_name) AS username,u.display_name AS displayName,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,SUM(CASE WHEN accounting_state!='complete' THEN 1 ELSE 0 END) AS unsettled FROM model_calls c LEFT JOIN users u ON u.id=c.user_id WHERE ${where} GROUP BY c.user_id HAVING SUM(c.total_tokens)>0 ORDER BY totalTokens DESC,calls DESC LIMIT 100`).all(...args);
+        const rankings = db.prepare(`SELECT c.user_id AS userId,MAX(c.user_name) AS username,u.display_name AS displayName,u.deleted_at IS NOT NULL AS userDeleted,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,SUM(CASE WHEN accounting_state!='complete' THEN 1 ELSE 0 END) AS unsettled FROM model_calls c LEFT JOIN users u ON u.id=c.user_id WHERE ${where} GROUP BY c.user_id HAVING SUM(c.total_tokens)>0 ORDER BY totalTokens DESC,calls DESC LIMIT 100`).all(...args);
         const departments = db.prepare(`SELECT COALESCE(c.department_name,'未分配') AS name,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY c.department_id,c.department_name ORDER BY totalTokens DESC`).all(...args);
         const sources = db.prepare(`SELECT source,model,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY source,model ORDER BY totalTokens DESC`).all(...args);
         const trend = db.prepare(`SELECT strftime('%Y-%m-%d',started_at/1000,'unixepoch','+8 hours') AS day,COUNT(*) AS calls,COALESCE(SUM(total_tokens IS NOT NULL),0) AS knownCalls,COALESCE(SUM(accounting_state IN ('unknown','partial')),0) AS unsettled,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY day ORDER BY day`).all(...args);
@@ -191,8 +191,13 @@ export function registerGatewayAdminRoutes(app: FastifyInstance): void {
         }).id === 'new' ? randomUUID() : (req.params as {
             id: string;
         }).id;
-        const table = { department: 'groups', user: 'users', key: 'api_keys', org: null }[v.targetType];
-        if (table && !db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(v.targetId))
+        const targetQuery = {
+            department: 'SELECT 1 FROM groups WHERE id=?',
+            user: 'SELECT 1 FROM users WHERE id=? AND deleted_at IS NULL',
+            key: 'SELECT 1 FROM api_keys k JOIN users u ON u.id=k.user_id WHERE k.id=? AND u.deleted_at IS NULL',
+            org: null
+        }[v.targetType];
+        if (targetQuery && !db.prepare(targetQuery).get(v.targetId))
             return reply.code(400).send(fail(4001, '配额对象不存在'));
         try {
             db.prepare(`INSERT INTO quota_rules(id,target_type,target_id,window,window_hours,token_limit,cost_limit,currency,rpm,concurrency,action,enabled,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET target_type=excluded.target_type,target_id=excluded.target_id,window=excluded.window,window_hours=excluded.window_hours,token_limit=excluded.token_limit,cost_limit=excluded.cost_limit,currency=excluded.currency,rpm=excluded.rpm,concurrency=excluded.concurrency,action=excluded.action,enabled=excluded.enabled,updated_at=excluded.updated_at`).run(id, v.targetType, v.targetType === 'org' ? 'all' : v.targetId, v.window, v.windowHours, v.tokenLimit, v.costLimit, v.currency, v.rpm, v.concurrency, v.action, Number(v.enabled), Date.now());

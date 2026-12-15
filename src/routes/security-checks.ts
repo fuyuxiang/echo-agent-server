@@ -33,7 +33,7 @@ export function registerSecurityCheckRoutes(app: FastifyInstance) {
       COALESCE(SUM(c.scan_status='failed' AND c.state!='pending' AND COALESCE(d.status,'handled')='handled'),0) AS isolated,
       COALESCE(SUM(d.status='archived'),0) AS archived
       FROM (${records}) c LEFT JOIN security_dispositions d ON d.kind=c.kind AND d.record_id=c.id WHERE ${baseWhere}`).get(...baseArgs)
-    const rows=db.prepare(`SELECT c.*,d.status AS disposition,d.note AS dispositionNote,d.updated_at AS dispositionAt,u.display_name AS submitterName,s.name AS scopeName ${sql} ORDER BY c.created_at DESC,c.id LIMIT ? OFFSET ?`).all(...args,p.data.size,(p.data.page-1)*p.data.size) as any[]
+    const rows=db.prepare(`SELECT c.*,d.status AS disposition,d.note AS dispositionNote,d.updated_at AS dispositionAt,u.display_name AS submitterName,u.deleted_at IS NOT NULL AS userDeleted,s.name AS scopeName ${sql} ORDER BY c.created_at DESC,c.id LIMIT ? OFFSET ?`).all(...args,p.data.size,(p.data.page-1)*p.data.size) as any[]
     return reply.send(ok({items:rows.map(r=>({...r,scanReport:parseReport(r.scan_report_json),requiresAttention:(r.state==='pending'&&(r.scan_status==='failed'||(r.scan_started_at??r.created_at)<Date.now()-600000))||(r.scan_status==='failed'&&r.disposition==='follow_up'),scan_report_json:undefined})),total,summary,page:p.data.page,size:p.data.size}))
   })
   app.post('/api/v1/admin/security-checks/:kind/:id/retry',admin,async(req,reply)=>{

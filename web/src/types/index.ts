@@ -258,7 +258,7 @@ export interface EnterprisePolicy {
 }
 
 export interface QualityOverview {
-  contributions?:{id:string;displayName:string;documents:number;memories:number;skills:number;citations:number}[]
+  contributions?:{id:string;displayName:string;userDeleted: number;documents:number;memories:number;skills:number;citations:number}[]
   windowDays: number
   total: number
   unansweredRate: number

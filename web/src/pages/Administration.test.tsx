@@ -4,6 +4,7 @@ import { Grid } from 'antd'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import ModelConfig from './ModelConfig'
 import MemberDetail from './MemberDetail'
+import Users, { DeleteMemberButton } from './Users'
 import Quality from './Quality'
 import DeviceTable from '../components/DeviceTable'
 import AppLayout from '../components/AppLayout'
@@ -13,7 +14,7 @@ import * as ops from '../api/operations'
 import client from '../api/client'
 import { saveAuth } from '../store/auth'
 
-vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),listGroups:vi.fn(),getQuality:vi.fn(),retrieve:vi.fn()}))
+vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn(),getQuality:vi.fn(),retrieve:vi.fn()}))
 vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getMaintenance:vi.fn(async()=>[]),getUsage:vi.fn()}))
 vi.mock('../api/client',()=>({default:{get:vi.fn(),post:vi.fn()}}))
 const renderPage=(element:React.ReactNode,path='/')=>render(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>)
@@ -25,6 +26,53 @@ beforeEach(()=>{
  vi.mocked(ops.getGatewaySettings).mockResolvedValue({baseUrl:'https://server/api/v1/llm/v1',publicBaseUrl:'',maxOutputTokens:8192,protocols:['chat'],models:{},inputPrice:null,cachedPrice:null,outputPrice:null,currency:'CNY'})
 })
 describe('complete administration journeys',()=>{
+ const common = { email:null, clearance:0, tokenVersion:1, createdAt:1, lastSeenAt:null }
+ const admin = { ...common, id:'admin', username:'admin', displayName:'管理员', role:'admin', status:'active' } as const
+ const member = { ...common, id:'alice-id', username:'alice', displayName:'小林', role:'member', status:'disabled' } as const
+ it('keeps the member when deletion is cancelled or rejected',async()=>{
+  const onDeleted = vi.fn()
+  vi.mocked(api.deleteUser).mockRejectedValueOnce(new Error('项目负责人'))
+  render(<DeleteMemberButton user={member} onDeleted={onDeleted} />)
+  const remove = screen.getByLabelText('删除成员')
+  fireEvent.click(remove)
+  expect(await screen.findByText('小林（alice）')).toBeInTheDocument()
+  expect(screen.getByText(/删除后无法恢复账号/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button',{name:/取\s*消/}))
+  await waitFor(()=>expect(screen.queryByText('小林（alice）')).not.toBeInTheDocument())
+  expect(api.deleteUser).not.toHaveBeenCalled()
+  fireEvent.click(remove)
+  fireEvent.click(screen.getByText('确认删除'))
+  await waitFor(()=>expect(screen.queryByText('小林（alice）')).not.toBeInTheDocument())
+  expect(api.deleteUser).toHaveBeenCalledWith('alice-id')
+  expect(onDeleted).not.toHaveBeenCalled()
+  expect(remove).toBeInTheDocument()
+ })
+ it('refreshes after deleting a member and never offers to delete the signed-in administrator',async()=>{
+  vi.mocked(api.listUsers).mockResolvedValueOnce([admin,member]).mockResolvedValue([admin])
+  vi.mocked(api.deleteUser).mockResolvedValue({deleted:true})
+  renderPage(<Users/>, '/users')
+  const remove = await screen.findByLabelText('删除成员 alice')
+  expect(screen.queryByLabelText('删除成员 admin')).not.toBeInTheDocument()
+  fireEvent.click(remove)
+  expect(api.deleteUser).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('确认删除'))
+  await waitFor(()=>expect(screen.queryByText('小林')).not.toBeInTheDocument())
+  expect(api.deleteUser).toHaveBeenCalledWith('alice-id')
+  expect(api.listUsers).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('link',{name:'管理员'})).toBeInTheDocument()
+ })
+ it('returns to the member list after deleting from the detail page',async()=>{
+  vi.mocked(client.get).mockResolvedValue({user:{id:'alice-id',username:'alice',displayName:'小林',role:'member',status:'active',clearance:1,groups:[]},summary:{calls:0,totalTokens:0,successfulCalls:0,unsettled:0},devices:[],coverage:{total:0,reported:0},scopes:[]})
+  vi.mocked(api.deleteUser).mockResolvedValue({deleted:true})
+  renderPage(<Routes>
+    <Route path="/users/:id" element={<MemberDetail/>}/>
+    <Route path="/users" element={<div>组织成员列表</div>}/>
+  </Routes>, '/users/alice-id')
+  fireEvent.click(await screen.findByLabelText('删除成员'))
+  fireEvent.click(screen.getByText('确认删除'))
+  expect(await screen.findByText('组织成员列表')).toBeVisible()
+  expect(api.deleteUser).toHaveBeenCalledWith('alice-id')
+ })
  it('offers recovery from a failed page without exposing the internal error',()=>{
   const spy=vi.spyOn(console,'error').mockImplementation(()=>{})
   function Broken():React.ReactNode{throw new Error('internal credential context must not be rendered')}

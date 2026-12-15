@@ -5,6 +5,7 @@ import { openDb, type DB } from '../src/db/index.js'
 import { createUser } from '../src/dao/users.js'
 import { testConfig } from '../src/config.js'
 import { ensureOrgScope } from '../src/server.js'
+import { authenticateKey } from '../src/gateway/keys.js'
 
 let app: FastifyInstance, db: DB
 const password = 'console-test-password'
@@ -20,6 +21,104 @@ beforeEach(async () => {
   app = buildApp({ db, cfg: testConfig(), serveWeb: false })
 })
 afterEach(async () => { await app.close(); db.close() })
+
+describe('删除组织成员', () => {
+  it('仅允许管理员删除其他成员，拒绝删除仍负责项目的成员', async () => {
+    const admin = (await login('admin', true)).json().data
+    const member = (await login('member')).json().data
+    const remove = (id: string, token = admin.accessToken) =>
+      app.inject({ method: 'DELETE', url: `/api/v1/admin/users/${id}`, headers: bearer(token) })
+    expect((await remove(admin.user.id, member.accessToken)).statusCode).toBe(403)
+    expect((await remove(admin.user.id)).statusCode).toBe(400)
+    expect((await remove('missing')).statusCode).toBe(404)
+
+    const headers = bearer(member.accessToken)
+    const project = (await app.inject({ method: 'POST', url: '/api/v1/projects', headers, payload: { name: '协作项目' } })).json().data
+    const blocked = await remove(member.user.id)
+    expect(blocked.statusCode).toBe(409)
+    expect(blocked.json().msg).toContain('项目负责人')
+    const url = `/api/v1/projects/${project.id}`
+    expect((await app.inject({ url, headers })).statusCode).toBe(200)
+    expect((await app.inject({ url, method: 'DELETE', headers, payload: { expectedRevision: project.revision } })).statusCode).toBe(200)
+    expect((await remove(member.user.id)).statusCode).toBe(200)
+  })
+
+  it('可删除已禁用的成员，只清理该成员和其密钥的配额', async () => {
+    const admin = (await login('admin', true)).json().data
+    const headers = bearer(admin.accessToken)
+    const member = (await login('member')).json().data
+    const id = member.user.id
+    const key = (await app.inject({ method: 'POST', url: '/api/v1/api-keys', headers, payload: { userId: id, name: '测试' } })).json().data
+    const quota = (targetType: string, targetId: string) => app.inject({
+      method: 'PUT', url: '/api/v1/quotas/new', headers, payload: { targetType, targetId, window: 'day', tokenLimit: 100 },
+    })
+    expect((await quota('user', id)).statusCode).toBe(200)
+    expect((await quota('key', key.id)).statusCode).toBe(200)
+    expect((await quota('user', admin.user.id)).statusCode).toBe(200)
+    const url = `/api/v1/admin/users/${id}`
+    expect((await app.inject({ method: 'PATCH', url, headers, payload: { status: 'disabled' } })).statusCode).toBe(200)
+    expect((await app.inject({ method: 'DELETE', url, headers })).statusCode).toBe(200)
+    expect(db.prepare('SELECT target_id FROM quota_rules').all()).toEqual([{ target_id: admin.user.id }])
+    expect((await quota('user', id)).statusCode).toBe(400)
+    expect((await quota('key', key.id)).statusCode).toBe(400)
+  })
+
+  it('撤销所有凭证和成员关系，保留历史记录，同名新账号不会继承原有权限', async () => {
+    const admin = (await login('admin', true)).json().data
+    const headers = bearer(admin.accessToken)
+    const group = (await app.inject({ method: 'POST', url: '/api/v1/admin/groups', headers, payload: { name: '研发' } })).json().data
+    const id = (await createUser(db, {
+      username: 'alice', displayName: '小林', password, departmentId: group.id, groupIds: [group.id],
+    })).id
+    const alice = (await login('alice')).json().data
+    const second = (await login('alice', false, 'other-device')).json().data
+    const asAlice = bearer(alice.accessToken)
+    const key = (await app.inject({ method: 'POST', url: '/api/v1/api-keys', headers: asAlice, payload: { name: '测试' } })).json().data
+    expect(authenticateKey(db, key.key)?.userId).toBe(id)
+    await app.inject({ method: 'POST', url: '/api/v1/client/heartbeat', headers: asAlice, payload: {} })
+    const project = (await app.inject({ method: 'POST', url: '/api/v1/projects', headers, payload: { name: '共享' } })).json().data
+    const projectUrl = `/api/v1/projects/${project.id}`
+    const added = await app.inject({ method: 'POST', url: `${projectUrl}/members`, headers, payload: { username: 'alice', role: 'collaborator' } })
+    expect(added.statusCode).toBe(200)
+    db.prepare(`INSERT INTO model_calls(id,user_id,source,model,protocol,started_at,outcome,accounting_state,total_tokens)
+      VALUES('call',?,'desktop_chat','chat','chat',?,'succeeded','complete',123)`).run(id, Date.now() - 10)
+
+    const url = `/api/v1/admin/users/${id}`
+    expect((await app.inject({ method: 'DELETE', url, headers })).json().data).toEqual({ deleted: true })
+    for (const { accessToken, refreshToken } of [alice, second]) {
+      expect((await app.inject({ url: '/api/v1/me', headers: bearer(accessToken) })).statusCode).toBe(401)
+      expect((await app.inject({ method: 'POST', url: '/api/v1/auth/refresh', payload: { refreshToken } })).statusCode).toBe(401)
+    }
+    expect(authenticateKey(db, key.key)).toBeUndefined()
+    expect((await login('alice')).statusCode).toBe(401)
+    expect((await app.inject({ url: '/api/v1/admin/users', headers })).json().data.map((u: {id:string}) => u.id)).not.toContain(id)
+    expect((await app.inject({ url: `${url}/overview`, headers })).statusCode).toBe(404)
+    expect((await app.inject({ method: 'PATCH', url, headers, payload: { status: 'active' } })).statusCode).toBe(404)
+    expect((await app.inject({ method: 'POST', url: `${url}/password`, headers, payload: { password } })).statusCode).toBe(404)
+    expect((await app.inject({ method: 'DELETE', url, headers })).statusCode).toBe(404)
+    expect((await app.inject({ url: '/api/v1/api-keys', headers })).json().data.items).toEqual([])
+    expect((await app.inject({ url: '/api/v1/admin/devices', headers })).json().data.items).not.toContainEqual(expect.objectContaining({ userId: id }))
+    expect((await app.inject({ url: '/api/v1/admin/groups', headers })).json().data[0].memberCount).toBe(0)
+    const snapshot = (await app.inject({ url: projectUrl, headers })).json().data
+    expect(snapshot.revision).toBe(added.json().data.revision + 1)
+    expect(snapshot.members).toMatchObject([{ userId: admin.user.id }])
+    expect(snapshot.events).toContainEqual(expect.objectContaining({ kind: 'member_removed', resourceId: id }))
+    expect(db.prepare("SELECT actor_id FROM audit_logs WHERE action='user_change' AND target=? AND json_extract(detail,'$.deleted')").all(id))
+      .toEqual([{ actor_id: admin.user.id }])
+
+    const recreated = await app.inject({ method: 'POST', url: '/api/v1/admin/users', headers, payload: { username: 'alice', password } })
+    const newId = recreated.json().data.id
+    expect(newId).not.toBe(id)
+    const replacement = (await login('alice')).json().data.user
+    expect(replacement.groups).toEqual([])
+    expect(replacement.scopes).toContain(`personal-${newId}`)
+    expect(replacement.scopes).not.toContain(`personal-${id}`)
+    expect(replacement.scopes).not.toContain(project.scopeId)
+    expect((await app.inject({ url: '/api/v1/usage', headers })).json().data.rankings)
+      .toMatchObject([{ userId: id, displayName: '小林', userDeleted: 1, totalTokens: 123 }])
+    expect(db.pragma('foreign_key_check')).toEqual([])
+  })
+})
 
 describe('administrator console boundary', () => {
   it.each(['member', 'curator'])('rejects a %s before issuing a console session', async role => {

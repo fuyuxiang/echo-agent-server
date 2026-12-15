@@ -203,7 +203,7 @@ function QualityAnalysis() {
         </Col>
       </Row>
 
-      <Card title="知识贡献与复用" extra={<span className="echo-muted">同一回答引用同一逻辑文档仅计一次</span>}><Table scroll={{x:600}} rowKey="id" dataSource={data.contributions??[]} pagination={{pageSize:10}} columns={[{title:'维护人',render:(_:unknown,r:any)=><Button type="link" onClick={()=>nav(`/users/${r.id}`)}>{r.displayName}</Button>},{title:'当前在库文档',dataIndex:'documents'},{title:'有效经验',dataIndex:'memories'},{title:'已发布技能',dataIndex:'skills'},{title:`近 ${days} 天引用`,dataIndex:'citations'}]}/><p className="echo-muted">贡献量按当前共享知识统计，引用量按所选时间窗口统计；个人知识不参与组织贡献排名。</p></Card>
+      <Card title="知识贡献与复用" extra={<span className="echo-muted">同一回答引用同一逻辑文档仅计一次</span>}><Table scroll={{x:600}} rowKey="id" dataSource={data.contributions??[]} pagination={{pageSize:10}} columns={[{title:'维护人',render:(_:unknown,r:any)=>r.userDeleted ? <span>{r.displayName}（已删除）</span> : <Button type="link" onClick={()=>nav(`/users/${r.id}`)}>{r.displayName}</Button>},{title:'当前在库文档',dataIndex:'documents'},{title:'有效经验',dataIndex:'memories'},{title:'已发布技能',dataIndex:'skills'},{title:`近 ${days} 天引用`,dataIndex:'citations'}]}/><p className="echo-muted">贡献量按当前共享知识统计，引用量按所选时间窗口统计；个人知识不参与组织贡献排名。</p></Card>
       <Card size="small" title="文档摄取状态分布">
         <Space wrap>
           {data.docStats.map((s) => (

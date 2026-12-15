@@ -12,6 +12,7 @@ import {
 import type { AuthedRequest } from '../auth/jwt.js'
 import { ok, fail } from '../reply.js'
 import { createDocumentFamily } from '../dao/documents.js'
+import { recordProjectEvent, removeProjectMember } from '../dao/projects.js'
 import { enqueueIngest } from '../kb/ingest/worker.js'
 import { sourceTypeFromName } from '../kb/ingest/parse.js'
 import { sourceCapabilityError } from '../kb/ingest/capabilities.js'
@@ -104,9 +105,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
   }
  })
  const event = (p: Project, userId: string, kind: string, resource: string) => {
-  const now=Date.now()
-  db.prepare('UPDATE projects SET revision=revision+1,updated_at=? WHERE id=?').run(now,p.id)
-  db.prepare('INSERT INTO project_events VALUES (?,?,?,?,?,?)').run(randomUUID(),p.id,userId,kind,resource,now)
+  recordProjectEvent(db,p.id,userId,kind,resource)
  }
  const member = (p: Project, id: string | null) => {
   if (id && !db.prepare("SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id AND u.status='active' WHERE project_id=? AND user_id=?").get(p.id,id))
@@ -343,8 +342,8 @@ export function registerProjectRoutes(app: FastifyInstance): void {
   const p=project(pid(req),actor(req),true,true),{userId}=req.params as {userId:string}
   if(userId===p.ownerId)throw new ProjectError(409,'项目负责人不能被移除')
   db.transaction(()=>{
-   db.prepare('DELETE FROM project_members WHERE project_id=? AND user_id=?').run(p.id,userId)
-   event(p,actor(req),'member_removed',userId);app.audit(req,'project_remove_member',p.id,{userId})
+   removeProjectMember(db,p.id,actor(req),userId)
+   app.audit(req,'project_remove_member',p.id,{userId})
   })()
   return {removed:true}
  })

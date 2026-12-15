@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Statistic, Steps, Tabs, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, EditOutlined } from '@ant-design/icons'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import client from '../api/client'
 import * as api from '../api'
 import { getUser } from '../store/auth'
-import { EditModal } from './Users'
+import { DeleteMemberButton, EditModal } from './Users'
 import { Credentials, Quotas, Usage } from './Operations'
 import PageHeader from '../components/PageHeader'
 import { LoadingState, RefreshButton } from '../components/PageFeedback'
@@ -13,6 +13,7 @@ import DeviceTable from '../components/DeviceTable'
 import type { Group } from '../types'
 
 export default function MemberDetail(){
+ const navigate = useNavigate()
  const {id}=useParams(),[search,setSearch]=useSearchParams(),[data,setData]=useState<any>(null),[groups,setGroups]=useState<Group[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(false),[editing,setEditing]=useState(false)
  const load=useCallback(async()=>{setLoading(true);setError(false);try{const [detail,groups]=await Promise.all([client.get(`/api/v1/admin/users/${id}/overview`),api.listGroups()]);setData(detail);setGroups(groups)}catch{setError(true)}finally{setLoading(false)}},[id])
  useEffect(()=>{void load()},[load])
@@ -34,6 +35,7 @@ export default function MemberDetail(){
     </span>}
     actions={<>
       <RefreshButton loading={loading} reload={() => void load()} />
+      <DeleteMemberButton user={user} onDeleted={() => navigate('/users', { replace: true })} />
       <Button type="primary" icon={<EditOutlined />} onClick={() => setEditing(true)}>编辑成员与权限</Button>
     </>}
   />

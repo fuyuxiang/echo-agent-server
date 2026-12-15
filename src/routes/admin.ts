@@ -7,6 +7,7 @@ import {
   createUser,
   listUsers,
   updateUser,
+  deleteUser,
   changePassword,
   setUserGroups,
   getUserGroups,
@@ -109,6 +110,22 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     }
   )
 
+  app.delete(
+    '/api/v1/admin/users/:id',
+    { preHandler: [app.authenticate, requireAdmin] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string }
+      const result = deleteUser(db, id, (req as AuthedRequest).claims.sub)
+      if (result === 'self') return reply.code(400).send(fail(4003, '不能删除自己'))
+      if (result === 'missing') return reply.code(404).send(fail(4041, '成员不存在或已删除'))
+      if (result === 'project_owner') {
+        return reply.code(409).send(fail(4091, '该成员仍是协作项目负责人，无法删除。如需立即停止访问，请先禁用账号。'))
+      }
+      app.audit(req, 'user_change', id, { deleted: true, username: result.username })
+      return reply.send(ok({ deleted: true }))
+    }
+  )
+
   app.post(
     '/api/v1/admin/users/:id/password',
     { preHandler: [app.authenticate, requireAdmin] },
@@ -118,7 +135,7 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       const { id } = req.params as { id: string }
       if (!findById(db, id)) return reply.code(404).send(fail(4041, '用户不存在'))
 
-      await changePassword(db, id, body.data.password)
+      if (!await changePassword(db, id, body.data.password)) return reply.code(404).send(fail(4041, '用户不存在'))
       app.audit(req, 'user_change', id, { passwordReset: true })
       return reply.send(ok({ updated: true }))
     }
