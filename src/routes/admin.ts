@@ -7,6 +7,7 @@ import {
   createUser,
   listUsers,
   updateUser,
+  previewUserDeletion,
   deleteUser,
   changePassword,
   setUserGroups,
@@ -110,18 +111,40 @@ export function registerAdminRoutes(app: FastifyInstance): void {
     }
   )
 
+  app.get(
+    '/api/v1/admin/users/:id/deletion-preview',
+    { preHandler: [app.authenticate, requireAdmin] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string }
+      const preview = previewUserDeletion(db, id, (req as AuthedRequest).claims.sub)
+      if (!preview) return reply.code(404).send(fail(4041, '成员不存在或已删除'))
+      return reply.send(ok(preview))
+    }
+  )
+
   app.delete(
     '/api/v1/admin/users/:id',
     { preHandler: [app.authenticate, requireAdmin] },
     async (req, reply) => {
       const { id } = req.params as { id: string }
-      const result = deleteUser(db, id, (req as AuthedRequest).claims.sub)
+      const transfer = z.object({
+        transferToUserId: z.string().min(1),
+        projectVersion: z.string().length(64),
+      }).strict().optional().safeParse(req.body)
+      if (!transfer.success) return reply.code(400).send(fail(4001, '项目交接信息不完整，请重新确认'))
+      const result = deleteUser(db, id, (req as AuthedRequest).claims.sub, transfer.data)
       if (result === 'self') return reply.code(400).send(fail(4003, '不能删除自己'))
       if (result === 'missing') return reply.code(404).send(fail(4041, '成员不存在或已删除'))
-      if (result === 'project_owner') {
-        return reply.code(409).send(fail(4091, '该成员仍是协作项目负责人，无法删除。如需立即停止访问，请先禁用账号。'))
+      if (result === 'transfer_required') {
+        return reply.code(409).send(fail(4091, '该成员是协作项目负责人，请先选择接手人'))
       }
-      app.audit(req, 'user_change', id, { deleted: true, username: result.username })
+      if (result === 'projects_changed') {
+        return reply.code(409).send(fail(4091, '待交接的项目已变化，请重新确认'))
+      }
+      if (result === 'invalid_successor') {
+        return reply.code(409).send(fail(4091, '接手人不可用，请选择其他已启用的成员'))
+      }
+      app.audit(req, 'user_change', id, { deleted: true, ...result })
       return reply.send(ok({ deleted: true }))
     }
   )

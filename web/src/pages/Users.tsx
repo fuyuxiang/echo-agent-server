@@ -7,6 +7,7 @@ import {
 import { PlusOutlined, KeyOutlined, DisconnectOutlined } from '@ant-design/icons'
 import DataPanel from '../components/DataPanel'
 import { RefreshButton, RemoteError } from '../components/PageFeedback'
+import { useRemote } from '../hooks/useRemote'
 import * as api from '../api'
 import type { User, Group, Role } from '../types'
 import { fmtRelative } from '../utils/format'
@@ -186,40 +187,75 @@ export function DeleteMemberButton({ user, compact, onDeleted }: {
   compact?: boolean
   onDeleted: () => void
 }) {
-  const [state, setState] = useState<'idle' | 'confirming' | 'deleting'>('idle')
-  const deleting = state === 'deleting'
+  const [open, setOpen] = useState(false)
   const me = getUser()
   if (me?.role !== 'admin' || user.id === me.id) return null
 
+  return <>
+    <Button danger type={compact ? 'link' : 'default'} size={compact ? 'small' : 'middle'}
+      aria-label={compact ? `删除成员 ${user.username}` : '删除成员'} onClick={() => setOpen(true)}>
+      {compact ? '删除' : '删除成员'}
+    </Button>
+    {open && <DeleteMemberModal key={user.id} user={user} actorId={me.id} onClose={() => setOpen(false)} onDeleted={onDeleted} />}
+  </>
+}
+
+function DeleteMemberModal({ user, actorId, onClose, onDeleted }: {
+  user: User
+  actorId: string
+  onClose: () => void
+  onDeleted: () => void
+}) {
+  const { data, loading, error, reload } = useRemote(() => api.previewUserDeletion(user.id), [user.id])
+  const [successor, setSuccessor] = useState<string>()
+  const [deleting, setDeleting] = useState(false)
+  const count = data?.ownedProjectCount ?? 0
+  const ready = !loading && !error && !!data && (!count || !!successor)
+
   const remove = async () => {
-    setState('deleting')
+    if (!ready || deleting) return
+    setDeleting(true)
     try {
-      await api.deleteUser(user.id)
+      if (count && successor) {
+        await api.deleteUser(user.id, { transferToUserId: successor, projectVersion: data.projectVersion })
+      } else {
+        await api.deleteUser(user.id)
+      }
     } catch {
-      // 请求拦截器已显示服务端给出的失败原因。
+      // 拦截器已提示原因。重新核对项目和接手人，避免按过期信息重试。
+      setSuccessor(undefined)
+      setDeleting(false)
+      void reload()
       return
-    } finally {
-      setState('idle')
     }
-    message.success('已删除组织成员')
+    message.success(count ? `已交接 ${count} 个协作项目并删除成员` : '已删除组织成员')
+    onClose()
     onDeleted()
   }
 
-  return <>
-    <Button danger type={compact ? 'link' : 'default'} size={compact ? 'small' : 'middle'}
-      aria-label={compact ? `删除成员 ${user.username}` : '删除成员'} onClick={() => setState('confirming')}>
-      {compact ? '删除' : '删除成员'}
-    </Button>
-    {state !== 'idle' && <Modal
-      open title="删除组织成员？" okText="确认删除" cancelText="取消"
-      okButtonProps={{ danger: true }} cancelButtonProps={{ disabled: deleting, autoFocus: true }}
+  return (
+    <Modal
+      open title="删除组织成员？" okText={count ? '交接并删除' : '确认删除'} cancelText="取消"
+      okButtonProps={{ danger: true, disabled: !ready }} cancelButtonProps={{ disabled: deleting, autoFocus: true }}
       confirmLoading={deleting} maskClosable={false} closable={!deleting} keyboard={!deleting}
-      onOk={remove} onCancel={() => setState('idle')}
+      onOk={remove} onCancel={onClose}
     >
       <p style={{ overflowWrap: 'anywhere' }}>将从组织中删除 <strong>{user.displayName}（{user.username}）</strong>，并移出所有协作项目。所有登录会话和访问密钥将立即失效，个人和密钥配额将被清除。</p>
+      {loading && <p role="status">正在核对协作项目…</p>}
+      <RemoteError title="无法核对协作项目" error={error && '请重新加载后再确认删除。'} reload={() => void reload()} />
+      {!loading && !error && count > 0 && <>
+        <p><strong>该成员负责 {count} 个协作项目</strong>。请选择一位接手人，接手人将成为这些项目的负责人，获得项目管理权限。项目和历史记录会保留，个人空间不会移交。</p>
+        <Select
+          aria-label="项目接手人" placeholder="选择项目接手人，可搜索姓名或用户名" style={{ width: '100%' }}
+          showSearch optionFilterProp="label" value={successor} onChange={setSuccessor} disabled={deleting}
+          options={data?.candidates.map(u => ({
+            value: u.id, label: `${u.displayName}（${u.username}）${u.id === actorId ? ' · 我' : ''}`,
+          }))}
+        />
+      </>}
       <p>历史贡献、用量和审计记录会保留。删除后无法恢复账号，同名新账号不会继承原有数据和权限。</p>
-    </Modal>}
-  </>
+    </Modal>
+  )
 }
 
 function CreateModal({

@@ -54,8 +54,16 @@ export const updateUser = (
   },
 ): Promise<User> => client.patch(`/api/v1/admin/users/${id}`, body)
 
-export const deleteUser = (id: string): Promise<{ deleted: true }> =>
-  client.delete(`/api/v1/admin/users/${encodeURIComponent(id)}`)
+export const previewUserDeletion = (id: string): Promise<{
+  ownedProjectCount: number
+  projectVersion: string
+  candidates: Pick<User, 'id' | 'displayName' | 'username'>[]
+}> => client.get(`/api/v1/admin/users/${encodeURIComponent(id)}/deletion-preview`)
+
+export const deleteUser = (id: string, transfer?: {
+  transferToUserId: string
+  projectVersion: string
+}): Promise<{ deleted: true }> => client.delete(`/api/v1/admin/users/${encodeURIComponent(id)}`, { data: transfer })
 
 export const resetPassword = (id: string, password: string): Promise<unknown> =>
   client.post(`/api/v1/admin/users/${id}/password`, { password })

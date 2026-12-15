@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DB } from '../db/index.js'
 import { hashPassword } from '../crypto.js'
 import { revokeAllUserTokens } from '../auth/jwt.js'
-import { removeProjectMember } from './projects.js'
+import { ownedProjects, removeProjectMember, transferProjectOwnership } from './projects.js'
 
 export interface UserRow {
   id: string
@@ -130,13 +130,30 @@ export function updateUser(db: DB, id: string, input: UpdateUserInput): UserRow 
   return findById(db, id)
 }
 
-export function deleteUser(db: DB, id: string, actorId: string) {
+export function previewUserDeletion(db: DB, id: string, actorId: string) {
+  if (!findById(db, id)) return undefined
+  const { ids, version } = ownedProjects(db, id)
+  const candidates = ids.length ? db.prepare(`
+    SELECT id, username, display_name AS displayName FROM users
+    WHERE id <> ? AND status = 'active' AND deleted_at IS NULL
+    ORDER BY (id = ?) DESC, display_name, username`).all(id, actorId) : []
+  return { ownedProjectCount: ids.length, projectVersion: version, candidates }
+}
+
+type ProjectTransfer = { transferToUserId: string; projectVersion: string }
+
+export function deleteUser(db: DB, id: string, actorId: string, transfer?: ProjectTransfer) {
   return db.transaction(() => {
     const user = findById(db, id)
     if (!user) return 'missing'
     if (id === actorId) return 'self'
-    if (db.prepare('SELECT 1 FROM projects WHERE owner_id = ? AND deleted_at IS NULL').get(id)) {
-      return 'project_owner'
+    const projects = ownedProjects(db, id)
+    if (projects.ids.length && !transfer) return 'transfer_required'
+    if (transfer) {
+      if (!projects.ids.length || projects.version !== transfer.projectVersion) return 'projects_changed'
+      const next = findById(db, transfer.transferToUserId)
+      if (!next || next.id === id || next.status !== 'active') return 'invalid_successor'
+      for (const projectId of projects.ids) transferProjectOwnership(db, projectId, actorId, next.id)
     }
 
     // 释放登录名，保留原 ID 和显示名用于历史归属。同名新账号会创建新的个人空间。
@@ -150,7 +167,10 @@ export function deleteUser(db: DB, id: string, actorId: string) {
     const memberships = db.prepare(`SELECT p.id FROM projects p JOIN project_members m ON m.project_id = p.id
                                     WHERE m.user_id = ? AND p.deleted_at IS NULL`).all(id) as { id: string }[]
     for (const project of memberships) removeProjectMember(db, project.id, actorId, id)
-    return { username: user.username }
+    return {
+      username: user.username,
+      ...(transfer && { transferToUserId: transfer.transferToUserId, transferredProjectCount: projects.ids.length }),
+    }
   }).immediate()
 }
 

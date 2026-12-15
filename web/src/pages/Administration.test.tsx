@@ -14,7 +14,7 @@ import * as ops from '../api/operations'
 import client from '../api/client'
 import { saveAuth } from '../store/auth'
 
-vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn(),getQuality:vi.fn(),retrieve:vi.fn()}))
+vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),previewUserDeletion:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn(),getQuality:vi.fn(),retrieve:vi.fn()}))
 vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getMaintenance:vi.fn(async()=>[]),getUsage:vi.fn()}))
 vi.mock('../api/client',()=>({default:{get:vi.fn(),post:vi.fn()}}))
 const renderPage=(element:React.ReactNode,path='/')=>render(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>)
@@ -23,12 +23,18 @@ beforeEach(()=>{
  vi.spyOn(Grid,'useBreakpoint').mockReturnValue({lg:true})
  saveAuth({accessToken:'test',refreshToken:'test',user:{id:'admin',username:'admin',displayName:'管理员',role:'admin',clearance:2,groups:[],scopes:[]}})
  vi.mocked(api.listGroups).mockResolvedValue([]);vi.mocked(api.listUsers).mockResolvedValue([])
+ vi.mocked(api.previewUserDeletion).mockResolvedValue({ownedProjectCount:0,projectVersion:'empty',candidates:[]})
  vi.mocked(ops.getGatewaySettings).mockResolvedValue({baseUrl:'https://server/api/v1/llm/v1',publicBaseUrl:'',maxOutputTokens:8192,protocols:['chat'],models:{},inputPrice:null,cachedPrice:null,outputPrice:null,currency:'CNY'})
 })
 describe('complete administration journeys',()=>{
  const common = { email:null, clearance:0, tokenVersion:1, createdAt:1, lastSeenAt:null }
  const admin = { ...common, id:'admin', username:'admin', displayName:'管理员', role:'admin', status:'active' } as const
  const member = { ...common, id:'alice-id', username:'alice', displayName:'小林', role:'member', status:'disabled' } as const
+ const confirmDeletion = async () => {
+  const button = screen.getByRole('button',{name:'确认删除'})
+  await waitFor(()=>expect(button).toBeEnabled())
+  fireEvent.click(button)
+ }
  it('keeps the member when deletion is cancelled or rejected',async()=>{
   const onDeleted = vi.fn()
   vi.mocked(api.deleteUser).mockRejectedValueOnce(new Error('项目负责人'))
@@ -41,11 +47,45 @@ describe('complete administration journeys',()=>{
   await waitFor(()=>expect(screen.queryByText('小林（alice）')).not.toBeInTheDocument())
   expect(api.deleteUser).not.toHaveBeenCalled()
   fireEvent.click(remove)
-  fireEvent.click(screen.getByText('确认删除'))
-  await waitFor(()=>expect(screen.queryByText('小林（alice）')).not.toBeInTheDocument())
+  await confirmDeletion()
+  await waitFor(()=>expect(api.previewUserDeletion).toHaveBeenCalledTimes(3))
+  expect(screen.getByText('小林（alice）')).toBeInTheDocument()
   expect(api.deleteUser).toHaveBeenCalledWith('alice-id')
   expect(onDeleted).not.toHaveBeenCalled()
   expect(remove).toBeInTheDocument()
+ })
+ it('requires a successor, refreshes stale ownership and lets the administrator take over',async()=>{
+  const onDeleted = vi.fn()
+  vi.mocked(api.previewUserDeletion)
+    .mockResolvedValueOnce({ownedProjectCount:1,projectVersion:'old',candidates:[admin]})
+    .mockResolvedValue({ownedProjectCount:2,projectVersion:'new',candidates:[admin]})
+  vi.mocked(api.deleteUser).mockRejectedValueOnce(new Error('项目已变化')).mockResolvedValue({deleted:true})
+  render(<DeleteMemberButton user={member} onDeleted={onDeleted} />)
+  expect(api.previewUserDeletion).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByLabelText('删除成员'))
+  for (const count of [1,2]) {
+    expect(await screen.findByText(`该成员负责 ${count} 个协作项目`)).toBeInTheDocument()
+    const confirm = screen.getByRole('button',{name:/交接并删除/})
+    expect(confirm).toBeDisabled()
+    fireEvent.mouseDown(screen.getByRole('combobox',{name:'项目接手人'}))
+    fireEvent.click(await screen.findByText('管理员（admin） · 我'))
+    expect(confirm).toBeEnabled()
+    expect(onDeleted).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    expect(api.deleteUser).toHaveBeenLastCalledWith('alice-id',{transferToUserId:'admin',projectVersion:count===1?'old':'new'})
+  }
+  await waitFor(()=>expect(onDeleted).toHaveBeenCalledTimes(1))
+ })
+ it('does not allow deletion until the project check succeeds',async()=>{
+  vi.mocked(api.previewUserDeletion).mockRejectedValueOnce(new Error('offline'))
+  render(<DeleteMemberButton user={member} onDeleted={vi.fn()} />)
+  fireEvent.click(screen.getByLabelText('删除成员'))
+  expect(await screen.findByText('无法核对协作项目')).toBeInTheDocument()
+  const confirm = screen.getByRole('button',{name:'确认删除'})
+  expect(confirm).toBeDisabled()
+  fireEvent.click(screen.getByRole('button',{name:/重\s*试/}))
+  await waitFor(()=>expect(confirm).toBeEnabled())
+  expect(api.deleteUser).not.toHaveBeenCalled()
  })
  it('refreshes after deleting a member and never offers to delete the signed-in administrator',async()=>{
   vi.mocked(api.listUsers).mockResolvedValueOnce([admin,member]).mockResolvedValue([admin])
@@ -55,7 +95,7 @@ describe('complete administration journeys',()=>{
   expect(screen.queryByLabelText('删除成员 admin')).not.toBeInTheDocument()
   fireEvent.click(remove)
   expect(api.deleteUser).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByText('确认删除'))
+  await confirmDeletion()
   await waitFor(()=>expect(screen.queryByText('小林')).not.toBeInTheDocument())
   expect(api.deleteUser).toHaveBeenCalledWith('alice-id')
   expect(api.listUsers).toHaveBeenCalledTimes(2)
@@ -69,7 +109,7 @@ describe('complete administration journeys',()=>{
     <Route path="/users" element={<div>组织成员列表</div>}/>
   </Routes>, '/users/alice-id')
   fireEvent.click(await screen.findByLabelText('删除成员'))
-  fireEvent.click(screen.getByText('确认删除'))
+  await confirmDeletion()
   expect(await screen.findByText('组织成员列表')).toBeVisible()
   expect(api.deleteUser).toHaveBeenCalledWith('alice-id')
  })

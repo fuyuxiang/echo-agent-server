@@ -23,7 +23,7 @@ beforeEach(async () => {
 afterEach(async () => { await app.close(); db.close() })
 
 describe('删除组织成员', () => {
-  it('仅允许管理员删除其他成员，拒绝删除仍负责项目的成员', async () => {
+  it('仅允许管理员删除其他成员，项目负责人需要选择接手人，已删除的项目不参与交接', async () => {
     const admin = (await login('admin', true)).json().data
     const member = (await login('member')).json().data
     const remove = (id: string, token = admin.accessToken) =>
@@ -34,13 +34,104 @@ describe('删除组织成员', () => {
 
     const headers = bearer(member.accessToken)
     const project = (await app.inject({ method: 'POST', url: '/api/v1/projects', headers, payload: { name: '协作项目' } })).json().data
+    const previewUrl = `/api/v1/admin/users/${member.user.id}/deletion-preview`
+    expect((await app.inject({ url: previewUrl, headers })).statusCode).toBe(403)
     const blocked = await remove(member.user.id)
     expect(blocked.statusCode).toBe(409)
     expect(blocked.json().msg).toContain('项目负责人')
     const url = `/api/v1/projects/${project.id}`
     expect((await app.inject({ url, headers })).statusCode).toBe(200)
     expect((await app.inject({ url, method: 'DELETE', headers, payload: { expectedRevision: project.revision } })).statusCode).toBe(200)
+    expect((await app.inject({ url: previewUrl, headers: bearer(admin.accessToken) })).json().data)
+      .toMatchObject({ ownedProjectCount: 0, candidates: [] })
     expect((await remove(member.user.id)).statusCode).toBe(200)
+    expect((await app.inject({ url: previewUrl, headers: bearer(admin.accessToken) })).statusCode).toBe(404)
+  })
+
+  it('管理员可接手已禁用成员的全部项目，保留成员加入时间、项目内容和历史', async () => {
+    const admin = (await login('admin', true)).json().data
+    const member = (await login('member')).json().data
+    const headers = bearer(admin.accessToken)
+    const owner = bearer(member.accessToken)
+    const create = async (name: string) => (await app.inject({
+      method: 'POST', url: '/api/v1/projects', headers: owner, payload: { name },
+    })).json().data
+    const first = await create('原来是只读成员')
+    const second = await create('原来没有权限')
+    const invited = (await app.inject({
+      method: 'POST', url: `/api/v1/projects/${first.id}/members`, headers: owner,
+      payload: { username: 'admin', role: 'viewer' },
+    })).json().data
+    const joinedAt = invited.members.find((m: { userId: string }) => m.userId === admin.user.id).joinedAt
+    const comment = await app.inject({
+      method: 'POST', url: `/api/v1/projects/${second.id}/comments`, headers: owner,
+      payload: { content: '交接前的项目记录', clientRequestId: crypto.randomUUID() },
+    })
+    expect(comment.statusCode).toBe(200)
+    const url = `/api/v1/admin/users/${member.user.id}`
+    expect((await app.inject({ method: 'PATCH', url, headers, payload: { status: 'disabled' } })).statusCode).toBe(200)
+    const preview = (await app.inject({ url: `${url}/deletion-preview`, headers })).json().data
+    expect(preview.ownedProjectCount).toBe(2)
+    expect(preview.candidates).toEqual([{ id: admin.user.id, username: 'admin', displayName: 'admin' }])
+    const payload = { transferToUserId: admin.user.id, projectVersion: preview.projectVersion }
+    expect((await app.inject({ method: 'DELETE', url, headers, payload })).statusCode).toBe(200)
+    for (const p of [first, second]) {
+      const projectUrl = `/api/v1/projects/${p.id}`
+      const snapshot = (await app.inject({ url: projectUrl, headers })).json().data
+      expect(snapshot).toMatchObject({
+        ownerId: admin.user.id, scopeId: p.scopeId, role: 'admin', revision: p.revision + 3,
+        members: [{ userId: admin.user.id, role: 'admin' }],
+      })
+      if (p === first) expect(snapshot.members[0].joinedAt).toBe(joinedAt)
+      else expect(snapshot.comments).toMatchObject([{ actorName: 'member', content: '交接前的项目记录' }])
+      expect(snapshot.events).toContainEqual(expect.objectContaining({ kind: 'owner_transferred', resourceId: admin.user.id }))
+      expect(snapshot.events).toContainEqual(expect.objectContaining({ kind: 'member_removed', resourceId: member.user.id }))
+      expect((await app.inject({ method: 'DELETE', url: `${projectUrl}/members/${admin.user.id}`, headers })).statusCode).toBe(409)
+    }
+    expect(db.prepare("SELECT detail FROM audit_logs WHERE target=? AND json_extract(detail,'$.deleted')").pluck().get(member.user.id))
+      .toContain(`"transferToUserId":"${admin.user.id}"`)
+    expect(db.prepare('SELECT 1 FROM v_user_scopes WHERE user_id=? AND scope_id=?').get(admin.user.id, `personal-${member.user.id}`)).toBeUndefined()
+    expect(db.pragma('foreign_key_check')).toEqual([])
+  })
+
+  it('项目集合变化或接手人不可用时不删除，重新选择后可交给普通成员', async () => {
+    const admin = (await login('admin', true)).json().data
+    const member = (await login('member')).json().data
+    const next = await createUser(db, { username: 'next', password })
+    const headers = bearer(admin.accessToken)
+    const owner = bearer(member.accessToken)
+    const url = `/api/v1/admin/users/${member.user.id}`
+    const preview = async () => (await app.inject({ url: `${url}/deletion-preview`, headers })).json().data
+    const remove = (transferToUserId: string, projectVersion: string) =>
+      app.inject({ method: 'DELETE', url, headers, payload: { transferToUserId, projectVersion } })
+    const create = async () => (await app.inject({
+      method: 'POST', url: '/api/v1/projects', headers: owner, payload: { name: '测试项目' },
+    })).json().data
+    const first = await create()
+    const old = await preview()
+    const second = await create()
+    expect((await remove(next.id, old.projectVersion)).statusCode).toBe(409)
+    const { projectVersion } = await preview()
+    db.prepare("UPDATE users SET status='disabled' WHERE id=?").run(next.id)
+    expect((await preview()).candidates.map((u: { id: string }) => u.id)).toEqual([admin.user.id])
+    for (const id of [member.user.id, next.id, 'missing']) {
+      expect((await remove(id, projectVersion)).statusCode).toBe(409)
+    }
+    db.prepare("UPDATE users SET status='active' WHERE id=?").run(next.id)
+    db.exec(`CREATE TRIGGER fail_deletion BEFORE UPDATE OF deleted_at ON users BEGIN SELECT RAISE(ABORT, 'rollback'); END`)
+    expect((await remove(next.id, projectVersion)).statusCode).toBe(500)
+    db.exec('DROP TRIGGER fail_deletion')
+    expect(db.prepare('SELECT id FROM projects WHERE owner_id=? AND revision=1').pluck().all(member.user.id).sort())
+      .toEqual([first.id, second.id].sort())
+    expect(db.prepare('SELECT 1 FROM project_members WHERE user_id=?').get(next.id)).toBeUndefined()
+    expect(db.prepare('SELECT 1 FROM project_events').get()).toBeUndefined()
+    expect((await app.inject({ url: '/api/v1/me', headers: owner })).statusCode).toBe(200)
+    expect((await remove(next.id, projectVersion)).statusCode).toBe(200)
+    expect((await app.inject({ url: '/api/v1/me', headers: owner })).statusCode).toBe(401)
+    const successor = (await login('next')).json().data
+    expect(successor.user.role).toBe('member')
+    expect((await app.inject({ url: '/api/v1/projects', headers: bearer(successor.accessToken) })).json().data)
+      .toMatchObject([{ ownerId: next.id, role: 'admin' }, { ownerId: next.id, role: 'admin' }])
   })
 
   it('可删除已禁用的成员，只清理该成员和其密钥的配额', async () => {
