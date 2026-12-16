@@ -48,7 +48,10 @@ jobs:
       - name: 校验 Compose 配置
         env:
           ECHO_PUBLIC_DOMAIN: memory.example.test
-        run: docker compose --env-file .env.production.example config --quiet
+        run: |
+          # .env 被 gitignore，干净 checkout 中不存在；compose 的 env_file 默认必填。
+          cp .env.example .env
+          docker compose --env-file .env.production.example config --quiet
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
