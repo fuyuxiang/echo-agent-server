@@ -157,7 +157,29 @@ describe('administrator product workflows',()=>{
   db.prepare("UPDATE users SET status='disabled' WHERE id=?").run(memberId)
   expect((await workspace()).activity).toEqual({totalUsers:1,activeUsers:0})
  })
- it('fills the workspace top ten after account deletion without changing historical usage', async () => {
+ it('recalculates department usage for remaining callers while retaining the full ledger', async () => {
+  const call = db.prepare(`INSERT INTO model_calls(id,user_id,department_id,department_name,source,model,protocol,started_at,outcome,accounting_state,total_tokens)
+   VALUES(?,?,'dev','研发部','desktop_chat','chat','chat',?,'succeeded','complete',?)`)
+  const now = Date.now()
+  call.run('a',adminId,now-300,100)
+  call.run('b',adminId,now-200,200)
+  call.run('c',memberId,now-100,900)
+  const get = async (suffix='') => (await app.inject({ url:'/api/v1/usage'+suffix,headers:headers() })).json().data
+  const before = await get()
+  expect(before.departments).toMatchObject([{name:'研发部',calls:3,activeUsers:2,totalTokens:1200}])
+  const deletion = await app.inject({method:'DELETE',url:`/api/v1/admin/users/${memberId}`,headers:headers()})
+  expect(deletion.statusCode).toBe(200)
+  const after = await get()
+  const workspace = await get('?view=workspace')
+  expect(after.departments).toMatchObject([{name:'研发部',calls:2,activeUsers:1,totalTokens:300}])
+  expect(workspace.departments).toEqual(after.departments)
+  expect(after.items).toEqual(before.items)
+  for (const view of [after, workspace]) {
+   expect(view.summary).toEqual(before.summary)
+   expect(view.trend).toEqual(before.trend)
+  }
+ })
+ it('fills both workspace top tens after account deletion without changing historical usage', async () => {
   for (let i=1; i<=11; i++) {
    db.prepare(`INSERT INTO users(id,username,display_name,password_hash,role,status,clearance,token_version,created_at)
     VALUES(?,?,?,'','member','active',0,1,1)`).run('id'+i,'member'+i,'成员'+i)
@@ -181,7 +203,7 @@ describe('administrator product workflows',()=>{
    expect(after.rankings).toEqual(usage.rankings.slice(1))
    expect(after.summary).toEqual(usage.summary)
    expect(after.trend).toEqual(usage.trend)
-   expect(after.departments).toEqual(suffix ? workspace.departments : usage.departments)
+   expect(after.departments).toEqual(usage.departments.slice(1))
   }
  })
  it('binds actual connection results to the saved revision and invalidates the badge on configuration changes',async()=>{

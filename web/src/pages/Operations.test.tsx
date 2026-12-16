@@ -49,10 +49,10 @@ describe('new administration workflows',()=>{
   await waitFor(()=>expect(ops.retryJob).toHaveBeenCalledWith('job'))
  })
  const workspace:ops.WorkspaceUsage = {
-  summary:{totalTokens:1234,calls:5}, coverage:{known:4}, activity:{activeUsers:2,totalUsers:8},
+  summary:{totalTokens:1800,calls:5}, coverage:{known:4}, activity:{activeUsers:3,totalUsers:12},
   rankings:[{userId:'u',username:'member',displayName:'成员',departmentName:'产品部',userDeleted:0,totalTokens:900,calls:3}],
   departments:[{departmentId:'dev',name:'研发部',totalTokens:1234,activeUsers:2}],
-  trend:[{day:'2026-11-30',calls:5,knownCalls:4,totalTokens:1234}],updatedAt:Date.now(),
+  trend:[{day:'2026-11-30',calls:5,knownCalls:4,totalTokens:1800}],updatedAt:Date.now(),
  }
  it('shows only organization usage, the shared trend and the two rankings on the workspace', async () => {
   vi.mocked(ops.getUsage).mockResolvedValue(workspace)
@@ -65,6 +65,7 @@ describe('new administration workflows',()=>{
   expect(screen.getByRole('link',{name:'成员'})).toHaveAttribute('href','/users/u')
   expect(screen.getByText('产品部')).toBeVisible()
   expect(screen.getByText('研发部')).toBeVisible()
+  expect(screen.getByRole('cell',{name:'1,234'})).toBeVisible()
   expect(screen.getByRole('cell',{name:'617'})).toBeVisible()
   expect(screen.queryByText(/需要处理|模型与设备|共享知识|最近更新的共享文档|知识问答/)).not.toBeInTheDocument()
  })
