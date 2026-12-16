@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 export const ProjectModelId = z.string().trim().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]*$/)
 
@@ -32,8 +32,7 @@ const Schema = z.object({
   embedModel: z.string().default('embed-pro'),
   rerankModel: z.string().default('rerank-pro'),
 
-  // 服务端统一代理的聊天模型。数据库中的管理员配置优先；环境变量作为
-  // 首次部署和灾难恢复时的可靠回退，避免新库启动后问答只能抽取原文。
+  // 模型字段由数据库填充。旧部署仅在首次迁移时读取模型环境变量。
   chatProvider: z.string().default('openai-compatible'),
   chatModel: z.string().optional(),
   chatBaseUrl: z.string().optional(),
@@ -43,12 +42,14 @@ const Schema = z.object({
   // 远端嵌入/精排(不配则用本地 ONNX 或降级实现)
   embedUrl: z.string().optional(),
   embedKey: z.string().optional(),
+  rerankEnabled: z.boolean().default(true),
   rerankUrl: z.string().optional(),
   rerankKey: z.string().optional(),
 
   // 可选的独立 OCR / VLM 服务。MiniMax-M3 聊天配置可作为默认视觉通道。
   ocrUrl: z.string().optional(),
   ocrKey: z.string().optional(),
+  vlmUseChat: z.boolean().default(false),
   vlmUrl: z.string().optional(),
   vlmKey: z.string().optional(),
   vlmModel: z.string().optional(),
@@ -136,31 +137,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     refreshTokenTtlMs: env.ECHO_REFRESH_TTL_MS,
     cookieSecure: env.ECHO_COOKIE_SECURE,
     trustProxyHops: env.ECHO_TRUST_PROXY_HOPS,
-    embedDim: env.ECHO_EMBED_DIM,
-    embedModel: env.ECHO_EMBED_MODEL,
-    rerankModel: env.ECHO_RERANK_MODEL,
-    chatProvider: env.ECHO_CHAT_PROVIDER,
-    chatModel: env.ECHO_CHAT_MODEL,
-    chatBaseUrl: env.ECHO_CHAT_BASE_URL,
-    chatKey: secretValue(env, 'ECHO_CHAT_KEY'),
-    projectChatModels: env.ECHO_PROJECT_CHAT_MODELS?.split(',').map(model => model.trim()).filter(Boolean),
-    embedUrl: env.ECHO_EMBED_URL,
-    embedKey: secretValue(env, 'ECHO_EMBED_KEY'),
-    rerankUrl: env.ECHO_RERANK_URL,
-    rerankKey: secretValue(env, 'ECHO_RERANK_KEY'),
-    ocrUrl: env.ECHO_OCR_URL,
-    ocrKey: secretValue(env, 'ECHO_OCR_KEY'),
-    vlmUrl: env.ECHO_VLM_URL,
-    vlmKey: secretValue(env, 'ECHO_VLM_KEY'),
-    vlmModel: env.ECHO_VLM_MODEL,
-    transcribeUrl: env.ECHO_TRANSCRIBE_URL,
-    transcribeKey: secretValue(env, 'ECHO_TRANSCRIBE_KEY'),
-    transcribeModel: env.ECHO_TRANSCRIBE_MODEL,
-    transcribeTimeoutMs: env.ECHO_TRANSCRIBE_TIMEOUT_MS,
-    requireChat: env.ECHO_REQUIRE_CHAT,
-    requireOcr: env.ECHO_REQUIRE_OCR,
-    requireVlm: env.ECHO_REQUIRE_VLM,
-    requireTranscription: env.ECHO_REQUIRE_TRANSCRIPTION,
     antivirusHost: env.ECHO_ANTIVIRUS_HOST,
     antivirusPort: env.ECHO_ANTIVIRUS_PORT,
     antivirusRequired: env.ECHO_ANTIVIRUS_REQUIRED,
@@ -207,45 +183,49 @@ export function testConfig(over: Partial<Config> = {}): Config {
   }
 }
 
-/**
- * 从 DB 的 model_configs 表覆盖 baseCfg 中的模型字段。
- *
- * 用途:支持模型配置热加载。管理员 PUT /api/v1/admin/model-config 后,
- * 服务端无需重启即可用本函数读到最新 cfg,据此重建 embedder / reranker。
- *
- * 设计:
- *   · DB 只覆盖"模型相关"字段(embedModel / embedDim / rerankModel);
- *   · 基础设施字段(jwtSecret / masterKey / 路径 / 限流等)不在 DB 中,
- *     一律走 baseCfg,避免运营误改 admin 密码或 storage 路径后服务
- *     无感重启带来事故;
- *   · 不存在 DB 行时直接返回 baseCfg(尚未配置)。
- */
-export function loadConfigFromDb(
-  db: import('./db/index.js').DB,
-  baseCfg: Config
-): Config {
-  const row = db
-    .prepare(
-      `SELECT embed_model AS embedModel,
-              embed_dim   AS embedDim,
-              rerank_model AS rerankModel,
-              vlm_model AS vlmModel
-         FROM model_configs WHERE id = 'default'`
-    )
-    .get() as
-    | {
-        embedModel: string
-        embedDim: number
-        rerankModel: string | null
-        vlmModel: string | null
-      }
-    | undefined
-  if (!row) return baseCfg
-  return {
-    ...baseCfg,
-    embedModel: row.embedModel,
-    embedDim: row.embedDim,
-    rerankModel: row.rerankModel ?? baseCfg.rerankModel,
-    vlmModel: row.vlmModel ?? baseCfg.vlmModel
+/** Only called before model_configs.managed is set. Older Compose deployments
+ * stored model keys alongside the deployment secrets. Missing files in that
+ * optional directory are normal on fresh installations. */
+export function legacyModelConfig(base: Config, env: NodeJS.ProcessEnv = process.env): Config {
+  // The previous Compose file forced these four checks on, overriding .env.
+  // Its initializer created all four model secret files, including empty ones.
+  const oldCompose = env.ECHO_LEGACY_SECRETS_DIR && ['chat', 'vlm', 'ocr', 'transcribe'].every(
+    name => existsSync(env.ECHO_LEGACY_SECRETS_DIR + '/echo_' + name + '_key')
+  )
+  const legacyKey = (name: string) => {
+    const value = secretValue(env, name)
+    if (value || env[name + '_FILE'] || !env.ECHO_LEGACY_SECRETS_DIR) return value
+    const path = env.ECHO_LEGACY_SECRETS_DIR + '/' + name.toLowerCase()
+    return existsSync(path) ? readFileSync(path, 'utf8').trimEnd() : undefined
   }
+  return Schema.parse({
+    ...base,
+    embedDim: env.ECHO_EMBED_DIM,
+    embedModel: env.ECHO_EMBED_MODEL,
+    rerankModel: env.ECHO_RERANK_MODEL,
+    chatProvider: env.ECHO_CHAT_PROVIDER,
+    chatModel: env.ECHO_CHAT_MODEL,
+    chatBaseUrl: env.ECHO_CHAT_BASE_URL,
+    chatKey: legacyKey('ECHO_CHAT_KEY'),
+    projectChatModels: env.ECHO_PROJECT_CHAT_MODELS?.split(',').map(model => model.trim()).filter(Boolean),
+    embedUrl: env.ECHO_EMBED_URL,
+    embedKey: legacyKey('ECHO_EMBED_KEY'),
+    rerankUrl: env.ECHO_RERANK_URL,
+    rerankKey: legacyKey('ECHO_RERANK_KEY'),
+    ocrUrl: env.ECHO_OCR_URL,
+    ocrKey: legacyKey('ECHO_OCR_KEY'),
+    vlmUrl: env.ECHO_VLM_URL,
+    vlmKey: legacyKey('ECHO_VLM_KEY'),
+    vlmModel: env.ECHO_VLM_MODEL,
+    transcribeUrl: env.ECHO_TRANSCRIBE_URL,
+    transcribeKey: legacyKey('ECHO_TRANSCRIBE_KEY'),
+    transcribeModel: env.ECHO_TRANSCRIBE_MODEL,
+    transcribeTimeoutMs: env.ECHO_TRANSCRIBE_TIMEOUT_MS,
+    requireChat: oldCompose ? true : env.ECHO_REQUIRE_CHAT,
+    requireOcr: oldCompose ? true : env.ECHO_REQUIRE_OCR,
+    requireVlm: oldCompose ? true : env.ECHO_REQUIRE_VLM,
+    requireTranscription: oldCompose ? true : env.ECHO_REQUIRE_TRANSCRIPTION,
+  })
 }
+
+export { loadConfigFromDb } from './models/model-settings.js'

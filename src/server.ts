@@ -3,12 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { openDb, migrate, pendingMigrations, type DB } from './db/index.js'
 import { createDatabaseBackup, DatabaseBackupScheduler } from './db/backups.js'
-import { loadConfig, loadConfigFromDb, type Config } from './config.js'
+import { loadConfig, legacyModelConfig, type Config } from './config.js'
 import { countUsers, createUser } from './dao/users.js'
 import { purgeExpiredRefreshTokens } from './auth/jwt.js'
 import { IngestWorker } from './kb/ingest/worker.js'
 import { buildApp } from './app.js'
-import { VECTOR_INDEX_DIM } from './kb/vector-schema.js'
 
 /**
  * 首次启动的初始化。
@@ -83,23 +82,14 @@ export async function start(): Promise<void> {
   ensureOrgScope(db)
   await ensureInitialAdmin(db, envCfg)
 
-  // 管理员在 Web 端修改的模型配置是权威配置，重启后也必须恢复。
-  // 向量维度不匹配时拒绝启动，避免服务“看起来健康”却持续摄取失败。
-  const cfg = loadConfigFromDb(db, envCfg)
-  if (cfg.embedDim !== VECTOR_INDEX_DIM) {
-    db.close()
-    throw new Error(
-      `嵌入维度 ${cfg.embedDim} 与当前向量索引维度 ${VECTOR_INDEX_DIM} 不一致，需要全量重建索引`
-    )
-  }
-
   const purged = purgeExpiredRefreshTokens(db)
   if (purged > 0) {
     // eslint-disable-next-line no-console
     console.log(`[echo-server] 清理过期 refresh token: ${purged}`)
   }
 
-  const app = buildApp({ db, cfg })
+  const app = buildApp({ db, cfg: envCfg, legacyModels: () => legacyModelConfig(envCfg) })
+  const { cfg } = app.deps
 
   // 摄取 worker 必须在这里启动 —— 测试里都是手动 drain(),漏掉这一步的
   // 表现是"上传成功但文档永远停在 pending",且没有任何报错。

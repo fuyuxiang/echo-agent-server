@@ -277,16 +277,17 @@ describe('桌面端启动与 Agentic RAG', () => {
       }
     } as unknown as Retriever
 
-    await app.close()
-    const agentCfg = testConfig({
-      storageDir,
-      chatModel: 'agent-reasoner',
-      chatBaseUrl: 'https://chat.test/v1',
-      chatKey: 'server-secret'
+    // The model is now configured in the admin API and must survive a restart.
+    const update = await app.inject({
+      method: 'PUT', url: '/api/v1/admin/model-config', headers: bearer(adminToken),
+      payload: { section: 'chat', chatProvider: 'openai-compatible', chatModel: 'agent-reasoner',
+        chatBaseUrl: 'https://chat.test/v1', chatKey: 'server-secret' }
     })
+    expect(update.statusCode).toBe(200)
+    await app.close()
     app = buildApp({
       db,
-      cfg: agentCfg,
+      cfg: testConfig({ storageDir }),
       serveWeb: false,
       overrides: { retriever: agentRetriever }
     })

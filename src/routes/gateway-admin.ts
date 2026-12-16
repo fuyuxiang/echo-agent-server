@@ -4,8 +4,8 @@ import { z } from 'zod';
 import { ok, fail } from '../reply.js';
 import { requireAdmin, type AuthedRequest } from '../auth/jwt.js';
 import { issueKey, gatewayBaseUrl } from '../gateway/keys.js';
-import { quotaUsage, settings, meteredFetch, recoverStaleCalls } from '../gateway/usage.js';
-import { resolveChatConfig } from '../models/chat-config.js';
+import { quotaUsage, settings, recoverStaleCalls } from '../gateway/usage.js';
+import { snapshotSettings } from '../models/model-settings.js';
 const keySchema = z.object({ userId: z.string().optional(), name: z.string().trim().min(1).max(80), expiresAt: z.number().int().positive().optional() });
 const quotaSchema = z.object({ targetType: z.enum(['org', 'department', 'user', 'key']), targetId: z.string().min(1), window: z.enum(['day', 'month', 'rolling']), windowHours: z.number().int().min(1).max(8760).default(5), tokenLimit: z.number().int().min(0).nullable().default(null), costLimit: z.number().min(0).nullable().default(null), currency: z.enum(['CNY', 'USD']).default('CNY'), rpm: z.number().int().min(0).nullable().default(null), concurrency: z.number().int().min(0).nullable().default(null), action: z.enum(['block', 'warn']).default('block'), enabled: z.boolean().default(true) });
 const settingsSchema = z.object({ publicBaseUrl: z.string().trim().default(''), models: z.object({ images: z.string().max(200).optional(), speech: z.string().max(200).optional(), transcription: z.string().max(200).optional() }).default({}), maxOutputTokens: z.number().int().min(1).max(262144), protocols: z.array(z.enum(['chat', 'responses', 'anthropic', 'images', 'speech', 'transcription'])).min(1), inputPrice: z.number().min(0).nullable(), cachedPrice: z.number().min(0).nullable(), outputPrice: z.number().min(0).nullable(), currency: z.enum(['CNY', 'USD']) });
@@ -32,30 +32,12 @@ export function registerGatewayAdminRoutes(app: FastifyInstance): void {
                 return reply.code(400).send(fail(4001, 'Base URL 必须为无凭证、查询参数和片段的 HTTP(S) 地址'));
             }
         }
-        db.prepare('INSERT INTO model_config_history(id,config_json,gateway_json,actor_id,created_at) VALUES(?,?,?,?,?)').run(randomUUID(), JSON.stringify(db.prepare("SELECT * FROM model_configs WHERE id='default'").get() ?? null), JSON.stringify(settings(db)), (req as AuthedRequest).claims.sub, Date.now());
-        db.prepare(`UPDATE gateway_settings SET revision=revision+1,models_json=?,public_base_url=?,max_output_tokens=?,protocols=?,input_price=?,cached_price=?,output_price=?,currency=?,updated_at=? WHERE id='default'`).run(JSON.stringify(v.models), v.publicBaseUrl || null, v.maxOutputTokens, JSON.stringify(v.protocols), v.inputPrice, v.cachedPrice, v.outputPrice, v.currency, Date.now());
+        db.transaction(() => {
+            snapshotSettings(db, (req as AuthedRequest).claims.sub);
+            db.prepare(`UPDATE gateway_settings SET revision=revision+1,models_json=?,public_base_url=?,max_output_tokens=?,protocols=?,input_price=?,cached_price=?,output_price=?,currency=?,updated_at=? WHERE id='default'`).run(JSON.stringify(v.models), v.publicBaseUrl || null, v.maxOutputTokens, JSON.stringify(v.protocols), v.inputPrice, v.cachedPrice, v.outputPrice, v.currency, Date.now());
+        })();
         app.audit(req, 'config_change', 'gateway', { ...v });
         return reply.send(ok({ updated: true }));
-    });
-    app.post('/api/v1/admin/model-config/test', admin, async (req, reply) => {
-        const m = resolveChatConfig(db, app.deps.cfg);
-        if (!m.configured)
-            return reply.code(409).send(fail(4091, '请先保存完整的模型配置'));
-        const started = Date.now(),revision=settings(db).revision;
-        const save=(result:{success:boolean,httpStatus?:number,latencyMs:number,message:string})=>{
-            db.prepare('INSERT INTO model_connection_checks(id,revision,success,http_status,latency_ms,message,created_at) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),revision,result.success?1:0,result.httpStatus??null,result.latencyMs,result.message,Date.now());
-            return {...result,revision,checkedAt:Date.now(),stale:revision!==settings(db).revision};
-        };
-        try {
-            const res = await meteredFetch(`${m.baseUrl}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${m.key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: m.model, max_tokens: 16, messages: [{ role: 'user', content: 'Reply OK' }] }), signal: AbortSignal.timeout(20000) }, { source: 'connection_test', model: m.model ?? 'unknown' });
-            const body = await res.json().catch(() => null) as any;
-            const success = res.ok && Array.isArray(body?.choices) && body.choices.length>0 && body.choices.some((x:any)=>x.message&&typeof x.message==='object');
-            app.audit(req, 'config_change', 'connection_test', { success, httpStatus: res.status });
-            return reply.send(ok(save({ success, httpStatus: res.status, latencyMs: Date.now() - started, message: success ? '上游实际调用成功' : res.status===429?'上游限流或账户额度不足，请检查供应商用量与套餐':res.status===401||res.status===403?'上游凭证无效或无模型权限，请检查密钥与模型授权':'上游调用失败或返回格式不兼容' })));
-        }
-        catch (e) {
-            return reply.send(ok(save({ success: false, latencyMs: Date.now() - started, message: '连接上游失败或超时，请检查网络和接口地址' })));
-        }
     });
     app.get('/api/v1/api-keys', { preHandler: app.authenticate }, async (req, reply) => {
         const claims = (req as AuthedRequest).claims;

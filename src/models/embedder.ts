@@ -21,7 +21,7 @@ export interface Embedder {
  *
  * 存在的意义是让测试与本地开发不依赖模型文件或外部 API。它有真实的
  * 语义能力吗?没有 —— 相同文本给相同向量,仅此而已。所以:
- *   · 生产必须配 ECHO_EMBED_URL 或本地 ONNX 模型;
+ *   · 生产必须配 语义检索接口 或本地 ONNX 模型;
  *   · 评估集跑分时若发现向量路召回全为 0,先确认不是落到了这个实现上。
  * 启动时会打 warning,不让它悄悄成为生产配置。
  */
@@ -118,7 +118,7 @@ class RemoteEmbedder implements Embedder {
       if (!Array.isArray(v) || v.length !== this.dim) {
         throw new Error(
           `嵌入维度不符: 期望 ${this.dim}, 实得 ${v?.length ?? 0}。` +
-            `请对齐 ECHO_EMBED_DIM 与 ECHO_EMBED_MODEL`
+            `请在连接与配置中选择与索引维度一致的嵌入模型`
         )
       }
     }
@@ -131,7 +131,7 @@ export function createEmbedder(cfg: Config, warn?: (m: string) => void): Embedde
     return new RemoteEmbedder(cfg.embedModel, cfg.embedDim, cfg.embedUrl, cfg.embedKey)
   }
   warn?.(
-    '未配置 ECHO_EMBED_URL,回退到 hash 伪嵌入 —— 仅供开发/测试,向量检索无真实语义能力'
+    '未配置语义检索接口,回退到 hash 伪嵌入 —— 仅供开发/测试,向量检索无真实语义能力'
   )
   return new HashEmbedder(cfg.embedDim)
 }

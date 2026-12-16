@@ -6,7 +6,7 @@ import { findKnowledgeAsset } from '../operations/knowledge-assets.js';
 import { knowledgeSummary } from '../operations/knowledge-summary.js';
 import JSZip from 'jszip';
 import { assetCount, createFullBackup } from '../operations/backup.js';
-import { deriveKey, decryptSecret } from '../crypto.js';
+import { lastCheck } from '../models/model-settings.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -40,31 +40,6 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
         finally {
             backingUp = false;
         }
-    });
-    app.post('/api/v1/admin/model-config/history/:id/restore', admin, async (req, reply) => {
-        const { id } = req.params as {
-            id: string;
-        };
-        const row = db.prepare('SELECT config_json AS config,gateway_json AS gateway FROM model_config_history WHERE id=?').get(id) as any;
-        if (!row)
-            return reply.code(404).send(fail(4041, '配置历史不存在'));
-        const c = JSON.parse(row.config);
-        if (!c)
-            return reply.code(409).send(fail(4091, '此记录没有可恢复的数据库配置'));
-        let key: string | undefined;
-        try {
-            key = c.chat_key_enc ? decryptSecret(c.chat_key_enc, deriveKey(app.deps.cfg.masterKey)) : undefined;
-        }
-        catch {
-            return reply.code(409).send(fail(4091, '历史密钥无法解密'));
-        }
-        const res = await app.inject({ method: 'PUT', url: '/api/v1/admin/model-config', headers: { authorization: req.headers.authorization! }, payload: { chatProvider: c.chat_provider, chatModel: c.chat_model, chatBaseUrl: c.chat_base_url ?? undefined, chatKey: key, clearCredential: !c.chat_key_enc, embedModel: c.embed_model, embedDim: c.embed_dim, rerankModel: c.rerank_model ?? undefined, vlmModel: c.vlm_model ?? undefined } });
-        if (res.statusCode !== 200)
-            return reply.code(res.statusCode).send(res.json());
-        const g = JSON.parse(row.gateway);
-        db.prepare("UPDATE gateway_settings SET revision=revision+1,models_json=?,public_base_url=?,max_output_tokens=?,protocols=?,input_price=?,cached_price=?,output_price=?,currency=?,updated_at=? WHERE id='default'").run(g.models_json ?? '{}', g.public_base_url, g.max_output_tokens, g.protocols, g.input_price, g.cached_price, g.output_price, g.currency, Date.now());
-        app.audit(req, 'config_change', id, { modelConfigRestored: true });
-        return reply.send(ok({ updated: true }));
     });
     app.get('/api/v1/admin/enterprise-policy/history', admin, async (_req, reply) => reply.send(ok(db.prepare('SELECT version,snapshot_json AS snapshot,created_at AS createdAt FROM policy_history ORDER BY version DESC LIMIT 50').all())));
     app.post('/api/v1/admin/enterprise-policy/history/:version/restore', admin, async (req, reply) => {
@@ -117,7 +92,7 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
         const updatedAt = Date.now();
         const quality = knowledgeSummary(db, ctx, updatedAt);
         const model=db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(outcome='succeeded'),0) AS successful,COALESCE(SUM(total_tokens),0) AS tokens FROM model_calls WHERE started_at>=?`).get(Date.now()-86400000);
-        const connection=db.prepare('SELECT success,http_status AS httpStatus,created_at AS checkedAt,message FROM model_connection_checks WHERE revision=? ORDER BY created_at DESC,rowid DESC LIMIT 1').get(settings(db).revision)??null;
+        const connection=lastCheck(db, 'chat');
         return reply.send(ok({ documents: stats, memories, pending, recent, operations, quality, model:{...(model as any),connection},coverage:deviceCoverage(listDevices(db)), updatedAt }));
     });
     }
@@ -308,7 +283,12 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
     });
     app.get('/api/v1/admin/model-config/history', admin, async (_req, reply) => {
         const rows = db.prepare('SELECT id,config_json AS config,gateway_json AS gateway,actor_id AS actorId,created_at AS createdAt FROM model_config_history ORDER BY created_at DESC LIMIT 50').all() as any[];
-        return reply.send(ok(rows.map(r => { const c = JSON.parse(r.config); if (c)
-            delete c.chat_key_enc; return { ...r, config: c, gateway: JSON.parse(r.gateway) }; })));
+        return reply.send(ok(rows.map(r => {
+            const c = JSON.parse(r.config);
+            // Only display fields. Future encrypted columns must never be returned.
+            const config = c && { chat_model: c.chat_model, chat_base_url: c.chat_base_url,
+                embed_model: c.embed_model, rerank_model: c.rerank_model, vlm_model: c.vlm_model };
+            return { ...r, config, gateway: JSON.parse(r.gateway) };
+        })));
     });
 }

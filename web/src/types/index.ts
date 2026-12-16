@@ -217,33 +217,57 @@ export interface SkillSubmission {
   changelog?: string | null
 }
 
+export type ModelTarget = 'chat' | 'embed' | 'rerank'
+export interface ConnectionCheck {
+  success: number | boolean
+  httpStatus?: number | null
+  latencyMs: number
+  message: string
+  checkedAt: number
+  stale?: boolean
+  draft?: boolean
+}
+
 export interface ModelConfig {
   configured: boolean
   chatProvider: string | null
   chatModel: string | null
   chatBaseUrl?: string | null
-  embedModel: string | null
-  embedDim: number | null
-  rerankModel?: string | null
-  vlmModel?: string | null
+  projectChatModels?: string[]
   hasCredential: boolean
-  // 管理页面使用代理能力；桌面端另有登录后凭证同步入口。
+  credentialError?: boolean
   proxied: boolean
   updatedAt?: number
-  /**
-   * 实际生效的模型能力。
-   *
-   * 配置里的模型名是"打算用什么",这里是"真正在跑什么" ——
-   * 未配 ECHO_EMBED_URL 时 embedder.semantic=false,跑的是 hash 伪嵌入,
-   * 检索质量会差一个量级。productionReady 是两路语义能力同时具备才为真,
-   * 提示一打开页面就能看到,不必等到用户报障才发现。
-   */
+  embedModel: string | null
+  embedDim: number | null
+  embedUrl?: string | null
+  hasEmbedKey?: boolean
+  rerankModel?: string | null
+  rerankUrl?: string | null
+  rerankEnabled?: boolean
+  hasRerankKey?: boolean
+  vlmModel?: string | null
+  vlmUrl?: string | null
+  vlmUseChat?: boolean
+  hasVlmKey?: boolean
+  ocrUrl?: string | null
+  hasOcrKey?: boolean
+  transcribeUrl?: string | null
+  transcribeModel?: string
+  transcribeTimeoutMs?: number
+  hasTranscribeKey?: boolean
+  requiredCapabilities?: string[]
+  checks?: Record<ModelTarget, ConnectionCheck | null>
   runtime?: {
     embedder: string
     semantic: boolean
+    needsReindex?: boolean
     reranker: string
     crossEncoder: boolean
     productionReady: boolean
+    vlm?: boolean
+    ocr?: boolean
+    transcription?: boolean
   }
 }
 

@@ -28,29 +28,35 @@ Echo Agent 企业组织记忆服务端。仓库包含 Fastify API、SQLite 数�
 
 ```bash
 cp .env.example .env
-# 在 .env 中取消注释并填写 JWT、主密钥、管理员密码及模型端点
+# 在 .env 中取消注释并填写 JWT、主密钥和管理员密码
 npm install
 npm --prefix web install
-npm run dev
+node --env-file=.env --import tsx src/server.ts
 ```
 
 生产式本机启动可使用 `./start.sh`。脚本每次都会构建服务端与管理后台，避免代码更新后继续运行旧的 `dist`。`./restart.sh` 会先构建并校验配置，成功后才停止旧进程。
 
 首次空库必须设置 `ECHO_ADMIN_PASSWORD`（至少 8 位），系统不会创建默认弱密码。
 
+## 模型配置
+
+登录管理后台，打开「模型服务 → 连接与配置」。模型设置保存在 SQLite 中，密钥用服务端主密钥加密。各区域独立保存并立即生效。测试连接会实际调用上游。测试草稿不会保存更改，已保存连接的测试结果按区域记录。
+
+| 区域 | 配置要点 |
+|---|---|
+| 主模型 | 填写上游 Base URL、模型名称与密钥。项目可选模型共用该连接，只有默认模型按网关单价估算费用。主模型测试只验证文字对话。 |
+| 语义检索 | 填写完整的嵌入接口地址（如 `https://example.com/v1/embeddings`）、模型名及可选密钥。向量固定为 1024 维。切换模型或从模拟向量切换到真实服务后，须在文档库重建索引。 |
+| 检索精排 | 填写完整的精排接口地址（如 `https://example.com/v1/rerank`）、模型名及可选密钥。可关闭并保留连接设置。 |
+| 高级设置 | 配置知识库图片理解、OCR、音视频转写、转写超时与生产就绪要求。可显式选择支持图文的主模型。独立图片服务用 multipart 字段 `image`，OCR 用 `file`。独立转写支持 `/audio/transcriptions` 和 `/speech_to_text`。 |
+| 客户端接入 | 网关中可启用图像生成、语音合成与客户端音频转写，分别指定模型名称，共用主模型的地址和密钥。 |
+
+**旧部署升级** 请使用原数据库和原 `ECHO_MASTER_KEY`，第一次启动时保留旧环境变量与密钥文件。系统自动导入旧的模型地址、模型名、项目模型列表、密钥和就绪要求，优先保留原数据库生效值。迁移完成后，重启不会再读取模型环境变量或密钥文件，清空配置也不会恢复旧值。确认配置和实际连接均正常后可移除旧模型变量和旧模型密钥文件。请勿移除系统主密钥。还原旧版历史时保留当时尚未纳入历史的独立服务地址和密钥。
+
 ## 关键配置
 
 | 配置 | 用途 |
 |---|---|
 | `ECHO_JWT_SECRET` / `ECHO_MASTER_KEY` | JWT 签名与服务端凭据加密；必填。 |
-| `ECHO_CHAT_MODEL/BASE_URL/KEY` | 新部署的聊天模型；后台数据库配置优先于环境变量。 |
-| `ECHO_PROJECT_CHAT_MODELS` | 可选。逗号分隔的额外项目模型 ID，必须由同一组织模型网关支持。项目管理员可为 Echo、专家及项目问答选择。现有价格表仅为组织默认模型计价，按成本阻断的策略会拒绝未计价模型。 |
-| `ECHO_EMBED_MODEL/DIM/URL` | 模型默认 `embed-pro`、1024 维；项目环境模板配置 `http://123.56.188.16:8088/v1/embeddings`，无需 Key。未配 URL 时仅有开发用 hash 降级。 |
-| `ECHO_RERANK_MODEL/URL` | 模型默认 `rerank-pro`；项目环境模板配置 `http://123.56.188.16:8088/v1/rerank`，无需 Key。未配 URL 时仅有词汇分数降级。 |
-| `ECHO_OCR_URL/KEY` | 可选的独立 OCR multipart 接口；未配置时复用已配置的 M3 图片理解。 |
-| `ECHO_VLM_URL/KEY/MODEL` | 可选的独立图片 caption multipart 接口；未配置时复用已配置的 M3 聊天网关。 |
-| `ECHO_TRANSCRIBE_URL/KEY/MODEL` | 可选的独立转写接口。未配置时复用已配置的 M3 网关 `/speech_to_text`，模型使用 `asr-1.0`；显式配置仍支持 OpenAI `/audio/transcriptions`。 |
-| `ECHO_REQUIRE_CHAT/OCR/VLM/TRANSCRIPTION` | 指定生产就绪必须具备的能力。聊天默认必须，其余默认可选。 |
 | `ECHO_AGENTIC_MAX_ROUNDS/QUERIES/REASONING_TIMEOUT_MS/GENERATION_TIMEOUT_MS` | Agentic 检索最大轮次、总查询数、规划/审查与答案生成超时；默认 `3/8/15000/60000`。 |
 | `ECHO_ANTIVIRUS_*` | ClamAV 地址、超时及是否故障关闭。 |
 | `ECHO_BACKUP_DIR/INTERVAL_HOURS/RETENTION` | SQLite 在线备份目录、周期和保留份数。 |
@@ -61,23 +67,22 @@ npm run dev
 | `ECHO_DISABLE_LOGIN_THROTTLE` | 仅 `eval`/CI 用，设为 `1` 关闭登录限流；生产保持默认关闭。 |
 | `ECHO_ACCESS_TTL` / `ECHO_REFRESH_TTL_MS` | access token 有效期（默认 `1h`）与 refresh token 有效期（默认 30 天）。 |
 
-所有 `*KEY`、JWT、主密钥和管理员密码均支持对应的 `*_FILE`，用于 Docker/Kubernetes secrets。完整字段见 [.env.example](.env.example) 与 [.env.production.example](.env.production.example)。
+JWT、主密钥和管理员密码均支持对应的 `*_FILE`，用于 Docker/Kubernetes secrets。完整字段见 [.env.example](.env.example) 与 [.env.production.example](.env.production.example)。
 
 ## Docker 生产部署
 
-Compose 从当前目录的 `.env` 读取完整服务端配置；`.env.production` 仅提供 Compose 变量（域名、端口、镜像源等）。`.env` 中的 JWT、主密钥、管理员密码及需鉴权的模型 Key 应保持注释，由 `deploy/secrets/` 提供；直接填写的值会优先于 secret 文件。更新服务时应同步完整的 `.env` 文件并重新创建容器。
+Compose 从当前目录的 `.env` 读取完整服务端配置；`.env.production` 仅提供 Compose 变量（域名、端口、镜像源等）。`.env` 中的 JWT、主密钥和管理员密码应保持注释，由 `deploy/secrets/` 提供；直接填写的值会优先于 secret 文件。更新服务时应同步完整的 `.env` 文件并重新创建容器。
 
 ```bash
 cp .env.example .env
 cp .env.production.example .env.production
-# 配置 .env 中的模型端点，并替换 .env.production 中的部署地址
+# 替换 .env.production 中的部署地址
 ECHO_BOOTSTRAP_ADMIN_PASSWORD='使用强密码' \
-ECHO_CHAT_KEY='...' \
   ./deploy/init-secrets.sh
 docker compose --env-file .env.production up -d --build
 ```
 
-生产镜像内置 ffmpeg。Compose 默认要求聊天、真实嵌入、精排、OCR、VLM、音视频转写和 ClamAV 均可用；M3 网关可同时提供前三项多模态能力，无需另配独立 URL。健康检查只验证配置和本地依赖，部署后仍应以实际图片、扫描 PDF、音频和视频上传验证上游接口。备份写入可持久化的 `echo_backups` 命名卷，数据库迁移前还会额外自动创建快照；正式灾备应再把该卷定期同步到异机或对象存储。
+生产镜像内置 ffmpeg。容器存活检查允许管理员在空库启动后访问页面。正式接入流量前应检查 `/api/v1/health` 的 `models.productionReady` 和 `readinessReasons`，并验证所需的图片、扫描 PDF、音频和视频上传。备份写入可持久化的 `echo_backups` 命名卷，数据库迁移前还会额外自动创建快照；正式灾备应再把该卷定期同步到异机或对象存储。
 
 如果是不出公网的纯 HTTP 内网部署（不要 Caddy 反代、不做 TLS），用 `deploy/docker-compose.direct.yml` 作为 overlay：
 
@@ -120,7 +125,7 @@ npm run eval:ci
 
 黄金评估集位于 `eval/dataset.jsonl`，CI 会执行权限泄漏、召回率、精确率、忠实度、相关性、拒答率和延迟阈值门禁，并上传 `eval/reports/` 报告。
 
-健康检查为 `GET /api/v1/health`。`models.productionReady` 表示部署要求均满足；`models.readinessReasons` 给出缺失能力，`models.chat.source` 会说明聊天配置来自数据库还是环境变量。
+健康检查为 `GET /api/v1/health`。`models.productionReady` 表示部署要求均满足；`models.readinessReasons` 给出缺失能力，`models.chat.source` 会显示主模型的配置来源。
 
 ## 组织知识与模型服务管理控制台
 

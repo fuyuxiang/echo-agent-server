@@ -13,6 +13,7 @@ import helmet from '@fastify/helmet'
 import rateLimit from '@fastify/rate-limit'
 import type { DB } from './db/index.js'
 import type { Config } from './config.js'
+import { initializeModelConfig, loadConfigFromDb } from './models/model-settings.js'
 import { createEmbedder } from './models/embedder.js'
 import { createReranker } from './models/reranker.js'
 import { Retriever } from './kb/retrieve/index.js'
@@ -50,6 +51,7 @@ import { resolveChatConfig } from './models/chat-config.js'
 export interface BuildOptions {
   db: DB
   cfg: Config
+  legacyModels?: () => Config
   /** 覆盖依赖,便于测试注入假实现。 */
   overrides?: Partial<Deps>
   /** 关闭静态托管。测试里不需要,也不该依赖 web/dist 是否已构建。 */
@@ -57,7 +59,12 @@ export interface BuildOptions {
 }
 
 export function buildApp(opts: BuildOptions): FastifyInstance {
-  const { db, cfg } = opts
+  const { db } = opts
+  initializeModelConfig(db, opts.legacyModels ?? (() => opts.cfg))
+  const cfg = loadConfigFromDb(db, opts.cfg)
+  if (cfg.embedDim !== VECTOR_INDEX_DIM) {
+    throw new Error(`嵌入维度 ${cfg.embedDim} 与当前向量索引维度 ${VECTOR_INDEX_DIM} 不一致，需要全量重建索引`)
+  }
   const app = Fastify({
     logger: false,
     trustProxy: cfg.trustProxyHops > 0
@@ -180,7 +187,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance {
       : false
     const reasons: string[] = []
     if (!deps.embedder.semantic) reasons.push('embedding_unavailable')
-    if (!deps.reranker.crossEncoder) reasons.push('reranker_unavailable')
+    if (deps.cfg.rerankEnabled && !deps.reranker.crossEncoder) reasons.push('reranker_unavailable')
     if (!dimensionCompatible) reasons.push('embedding_dimension_mismatch')
     if (deps.cfg.requireChat && !chat.configured) reasons.push('chat_unavailable')
     if (deps.cfg.requireOcr && !ocrConfigured) reasons.push('ocr_unavailable')

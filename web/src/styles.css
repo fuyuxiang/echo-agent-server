@@ -389,3 +389,17 @@ button { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.model-settings { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.model-settings .model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); column-gap: 24px; }
+.model-settings .model-fields > * { min-width: 0; }
+.model-settings .ant-form > .ant-alert { margin-bottom: 16px; }
+.model-settings .ant-form > p.echo-help { margin: 0 0 18px; }
+.model-settings .model-advanced { background: var(--echo-surface); }
+.model-settings .model-advanced h3 { font-size: 15px; margin: 0 0 16px; }
+@media (min-width: 1000px) {
+  .model-settings .model-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .model-settings .model-advanced .ant-collapse-extra { display: none; }
+}

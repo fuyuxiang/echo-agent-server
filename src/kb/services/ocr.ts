@@ -13,15 +13,14 @@ export interface OcrClient {
 /**
  * OCR 客户端。
  *
- * 优先使用独立 OCR 接口；未配置时复用 M3 图片理解客户端。
+ * 优先使用独立 OCR 接口；未配置时复用图片理解客户端。
  * PDF 解析器会先看 configured，并由后置校验把空扫描件标为 failed。
  *
- * cfg 可选:不传时回退到 env(兼容 parsers 在模块加载时调用);
  * 注入路径(app.ts)必须传 cfg,让 Deps 与 health 暴露与真实配置一致。
  */
 export function createOcrClient(cfg?: Config, warn?: (m: string) => void, vlm?: VlmClient): OcrClient {
-  const url = cfg?.ocrUrl ?? process.env.ECHO_OCR_URL
-  const key = cfg?.ocrKey ?? process.env.ECHO_OCR_KEY
+  const url = cfg?.ocrUrl
+  const key = cfg?.ocrKey
   if (!url && vlm?.configured) {
     return {
       configured: true,

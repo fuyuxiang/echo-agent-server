@@ -95,17 +95,12 @@ describe('VLM cfg 注入', () => {
   })
 })
 
-describe('VLM 兼容旧调用', () => {
-  afterEach(() => vi.restoreAllMocks())
-
-  it('不传 cfg 时回退 env', async () => {
-    const prev = process.env.ECHO_VLM_URL
-    delete process.env.ECHO_VLM_URL
-    try {
-      const c = createVlmClient()
-      expect(c.configured).toBe(false)
-    } finally {
-      if (prev) process.env.ECHO_VLM_URL = prev
-    }
-  })
+it('未注入服务时不从旧环境变量恢复已删除的配置', () => {
+  vi.stubEnv('ECHO_VLM_URL', 'https://obsolete.example/v1')
+  try {
+    expect(createVlmClient().configured).toBe(false)
+    expect(createVlmClient(testConfig()).configured).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })

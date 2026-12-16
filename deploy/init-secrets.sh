@@ -36,9 +36,5 @@ fi
 write_secret_if_empty echo_jwt_secret "$(random_secret)"
 write_secret_if_empty echo_master_key "$(random_secret)"
 write_secret_if_empty echo_admin_password "${ECHO_BOOTSTRAP_ADMIN_PASSWORD:-}"
-write_secret_if_empty echo_chat_key "${ECHO_CHAT_KEY:-}"
-write_secret_if_empty echo_ocr_key "${ECHO_OCR_KEY:-}"
-write_secret_if_empty echo_vlm_key "${ECHO_VLM_KEY:-}"
-write_secret_if_empty echo_transcribe_key "${ECHO_TRANSCRIBE_KEY:-}"
 
-echo "已创建 deploy/secrets/（权限 600）。需要鉴权的模型密钥须在上线前填写。"
+echo "部署密钥已就绪。请登录管理后台，在「模型服务 → 连接与配置」设置模型。"

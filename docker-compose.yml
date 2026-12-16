@@ -17,18 +17,12 @@ services:
       ECHO_JWT_SECRET_FILE: /run/secrets/echo_jwt_secret
       ECHO_MASTER_KEY_FILE: /run/secrets/echo_master_key
       ECHO_ADMIN_PASSWORD_FILE: /run/secrets/echo_admin_password
-      ECHO_CHAT_KEY_FILE: /run/secrets/echo_chat_key
-      ECHO_OCR_KEY_FILE: /run/secrets/echo_ocr_key
-      ECHO_VLM_KEY_FILE: /run/secrets/echo_vlm_key
-      ECHO_TRANSCRIBE_KEY_FILE: /run/secrets/echo_transcribe_key
+      # Older installations stored model keys here. Read only during import.
+      ECHO_LEGACY_SECRETS_DIR: /run/echo-legacy
       ECHO_BACKUP_DIR: /app/backups
       ECHO_ANTIVIRUS_HOST: clamav
       ECHO_ANTIVIRUS_PORT: 3310
       ECHO_ANTIVIRUS_REQUIRED: "true"
-      ECHO_REQUIRE_CHAT: "true"
-      ECHO_REQUIRE_OCR: "true"
-      ECHO_REQUIRE_VLM: "true"
-      ECHO_REQUIRE_TRANSCRIPTION: "true"
       # The bundled Caddy is the only proxy hop in front of Fastify.
       ECHO_TRUST_PROXY_HOPS: "1"
     depends_on:
@@ -38,17 +32,14 @@ services:
       - echo_jwt_secret
       - echo_master_key
       - echo_admin_password
-      - echo_chat_key
-      - echo_ocr_key
-      - echo_vlm_key
-      - echo_transcribe_key
     volumes:
+      - ./deploy/secrets:/run/echo-legacy:ro
       - echo_data:/app/data
       - echo_backups:/app/backups
     expose:
       - "8787"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/v1/health').then(async r=>{const j=await r.json();process.exit(r.ok&&j.models?.productionReady?0:1)}).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/v1/health').then(async r=>{const j=await r.json();process.exit(r.ok&&j.ok?0:1)}).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 3s
       start_period: 30s
@@ -109,14 +100,6 @@ secrets:
     file: ./deploy/secrets/echo_master_key
   echo_admin_password:
     file: ./deploy/secrets/echo_admin_password
-  echo_chat_key:
-    file: ./deploy/secrets/echo_chat_key
-  echo_ocr_key:
-    file: ./deploy/secrets/echo_ocr_key
-  echo_vlm_key:
-    file: ./deploy/secrets/echo_vlm_key
-  echo_transcribe_key:
-    file: ./deploy/secrets/echo_transcribe_key
 
 volumes:
   echo_data:

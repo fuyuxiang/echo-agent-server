@@ -1,0 +1,73 @@
+import { randomUUID } from 'node:crypto'
+import type { DB } from '../db/index.js'
+import { meteredFetch } from '../gateway/usage.js'
+import { modelRow, type CheckTarget } from './model-settings.js'
+import { VECTOR_INDEX_DIM } from '../kb/vector-schema.js'
+import { RERANK_TIMEOUT_MS } from './reranker.js'
+
+export interface Connection {
+  url: string
+  model: string
+  key?: string
+}
+
+function validateResponse(target: CheckTarget, body: any): string | null {
+  if (target === 'chat') {
+    return Array.isArray(body?.choices) && body.choices.some((c: any) => c?.message &&
+      typeof c.message === 'object' && !Array.isArray(c.message))
+      ? null : '上游未返回有效的对话消息'
+  }
+  if (target === 'embed') {
+    const vector = body?.data?.[0]?.embedding
+    if (!Array.isArray(body?.data) || body.data.length !== 1 ||
+        !Array.isArray(vector) || !vector.every(Number.isFinite)) return '上游未返回有效的向量'
+    return vector.length === VECTOR_INDEX_DIM ? null
+      : `向量维度不符，接口返回 ${vector.length} 维，当前索引需要 ${VECTOR_INDEX_DIM} 维`
+  }
+  const results = body?.results
+  return Array.isArray(results) && results.length > 0 && results.length <= 2 &&
+    results.every(r => [0, 1].includes(r?.index) && Number.isFinite(r.relevance_score)) &&
+    new Set(results.map(r => r.index)).size === results.length
+    ? null : '精排结果缺少有效的文档序号或相关性分数'
+}
+
+export async function checkConnection(db: DB, target: CheckTarget, connection: Connection,
+  revision: number, draft: boolean) {
+  const { url, model, key } = connection
+  const payload = {
+    chat: { messages: [{ role: 'user', content: 'Reply OK' }], max_tokens: 16 },
+    embed: { input: ['连接测试'] },
+    rerank: { query: '报销', documents: ['差旅报销标准', '会议室预订'] }
+  }
+  const started = Date.now()
+  let httpStatus: number | null = null
+  let error: string | null
+  try {
+    const res = await meteredFetch(url, {
+      method: 'POST', redirect: 'error',
+      headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
+      body: JSON.stringify({ model, ...payload[target] }),
+      signal: AbortSignal.timeout(target === 'rerank' ? RERANK_TIMEOUT_MS * 4 : 20_000)
+    }, { source: 'connection_test', model })
+    httpStatus = res.status
+    const body = await res.json().catch(() => null)
+    error = res.ok ? validateResponse(target, body)
+      : res.status === 429 ? '上游限流或额度不足'
+      : [401, 403].includes(res.status) ? '上游凭证无效或没有模型权限'
+      : '调用失败，请检查接口地址和模型名称'
+  } catch {
+    error = '请求未完成，请检查服务地址、网络、超时和额度'
+  }
+  const checkedAt = Date.now()
+  const latencyMs = checkedAt - started
+  const success = !error
+  const message = error ?? (target === 'embed' ? `已返回 ${VECTOR_INDEX_DIM} 维向量`
+    : target === 'rerank' ? (latencyMs > RERANK_TIMEOUT_MS ? `返回有效结果，但已超过实际检索的 ${RERANK_TIMEOUT_MS} ms 等待时间` : '已返回有效的精排结果')
+    : '主模型文字对话验证成功')
+  const stale = revision !== modelRow(db)[`${target}_revision`]
+  if (!draft && !stale) {
+    db.prepare(`INSERT INTO model_connection_checks(id,target,revision,success,http_status,latency_ms,message,created_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(randomUUID(), target, revision, Number(success), httpStatus, latencyMs, message, checkedAt)
+  }
+  return { target, success, httpStatus, latencyMs, message, revision, checkedAt, stale, draft }
+}

@@ -516,7 +516,7 @@ describe('健康检查', () => {
     expect(httpsRes.headers['strict-transport-security']).toBeTruthy()
   })
 
-  it('核心模型通过环境配置后可达到生产就绪，可选媒体能力不误阻塞', async () => {
+  it('核心模型迁移到数据库后可达到生产就绪，可选媒体能力不误阻塞', async () => {
     const db = openDb({ path: ':memory:' })
     const app = buildApp({
       db,
@@ -533,7 +533,7 @@ describe('健康检查', () => {
       productionReady: true,
       mode: 'production',
       readinessReasons: [],
-      chat: { configured: true, source: 'environment' },
+      chat: { configured: true, source: 'database' },
       agentic: { configured: true, maxRounds: 3, maxQueries: 8 },
       ocr: { configured: false },
       vlm: { configured: false }

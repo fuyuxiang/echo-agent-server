@@ -5,9 +5,8 @@ import { meteredFetch } from '../../gateway/usage.js'
  * 图片/图表/PPT 页的"看图说话"能力 —— 用多模态模型生成 200 字内中文描述,
  * 落 modality='caption' chunk,作为可检索的语义索引。
  *
- * 优先使用独立 caption 接口；未配置时复用已配置的 MiniMax-M3 聊天接口。
+ * 可显式复用支持图片的主模型；默认保留独立 caption 接口和 MiniMax-M3 自动识别。
  *
- * cfg 可选:不传时回退到 env(兼容 parsers 在模块加载时调用);
  * 注入路径(app.ts)必须传 cfg,让 Deps 与 health 暴露与真实配置一致。
  */
 
@@ -67,10 +66,10 @@ export function createVlmClient(
   warn?: (m: string) => void,
   chat?: EffectiveChatConfig
 ): VlmClient {
-  const url = cfg?.vlmUrl ?? process.env.ECHO_VLM_URL
-  const key = cfg?.vlmKey ?? process.env.ECHO_VLM_KEY
-  const model = cfg?.vlmModel ?? process.env.ECHO_VLM_MODEL
-  if (!url && chat?.configured && chat.key && chat.model && /minimax-m3/i.test(chat.model)) {
+  const url = cfg?.vlmUrl
+  const key = cfg?.vlmKey
+  const model = cfg?.vlmModel
+  if (chat?.configured && chat.key && chat.model && (cfg?.vlmUseChat || (!url && /minimax-m3/i.test(chat.model)))) {
     return {
       configured: true,
       model: chat.model,
@@ -92,16 +91,16 @@ export function createVlmClient(
             ] }]
           }),
           signal: AbortSignal.timeout(90_000)
-        }, {source:'vision',model:cfg?.vlmModel??'vision'})
-        if (!res.ok) throw new Error(`M3 图片理解 API ${res.status}: ${(await res.text()).slice(0, 200)}`)
+        }, {source:'vision',model:chat.model ?? 'vision'})
+        if (!res.ok) throw new Error(`主模型图片理解 API ${res.status}: ${(await res.text()).slice(0, 200)}`)
         const data = await res.json() as { choices?: Array<{ message?: { content?: unknown } }> }
         const text = responseText(data.choices?.[0]?.message?.content)
-        if (!text) throw new Error('M3 图片理解返回空文本')
+        if (!text) throw new Error('主模型图片理解返回空文本')
         return text
       }
     }
   }
-  if (!url) {
+  if (!url || cfg?.vlmUseChat) {
     warn?.('未配置 VLM 远端，图片上传将被拒绝')
     return {
       configured: false,

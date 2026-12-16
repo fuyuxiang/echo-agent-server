@@ -7,6 +7,7 @@ interface ChatConfigRow {
   chatModel: string
   chatBaseUrl: string | null
   encryptedKey: string | null
+  managed: number
 }
 
 export interface EffectiveChatConfig {
@@ -22,14 +23,14 @@ export interface EffectiveChatConfig {
 /** Resolve centrally configured credentials and an optional approved project model. */
 export function resolveChatConfig(db: DB, cfg: Config, projectModelId?: string | null): EffectiveChatConfig {
   const row = db.prepare(
-    `SELECT chat_provider AS chatProvider,
+    `SELECT managed, chat_provider AS chatProvider,
             chat_model AS chatModel,
             chat_base_url AS chatBaseUrl,
             chat_key_enc AS encryptedKey
        FROM model_configs WHERE id = 'default'`
   ).get() as ChatConfigRow | undefined
 
-  let key = cfg.chatKey?.trim() || null
+  let key = row?.managed ? null : cfg.chatKey?.trim() || null
   let credentialError = false
   if (row?.encryptedKey) {
     try {
@@ -40,7 +41,7 @@ export function resolveChatConfig(db: DB, cfg: Config, projectModelId?: string |
     }
   }
 
-  const defaultModel = row?.chatModel?.trim() || cfg.chatModel?.trim() || null
+  const defaultModel = row?.chatModel?.trim() || (row?.managed ? null : cfg.chatModel?.trim() || null)
   const model = projectModelId == null ? defaultModel
     : projectModelId === defaultModel || cfg.projectChatModels.includes(projectModelId) ? projectModelId : null
   const source = row ? 'database' : defaultModel || key ? 'environment' : 'none'

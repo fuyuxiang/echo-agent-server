@@ -10,7 +10,6 @@ import type { Parser, ParserUnit } from './types.js'
 let _client: VlmClient | null = null
 function client(): VlmClient {
   if (!_client) {
-    // parser 处于模块加载期,此时 cfg 尚未注入;走 env 回退。
     _client = createVlmClient()
   }
   return _client
@@ -30,7 +29,7 @@ function mimeFromName(name: string): string {
   )
 }
 
-/** parseDocument 未显式注入时使用环境变量构造的 VLM 客户端。 */
+/** 未注入 VLM 时保持未配置状态。 */
 export const imageCaptionParser: Parser = {
   sourceType: 'image',
   async parse(buf: Buffer, ctx?: { fileName?: string }): Promise<ParserUnit[]> {

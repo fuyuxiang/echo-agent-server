@@ -11,6 +11,7 @@ import type {
   IngestStatus,
   OrgMemory,
   ModelConfig,
+  ModelTarget,
   AuditLog,
   EnterprisePolicy,
 } from '../types'
@@ -190,16 +191,8 @@ export const retireMemory = (id: string): Promise<unknown> =>
 // ── 模型配置 ────────────────────────────────────────────────────────────
 export const getModelConfig = (): Promise<ModelConfig> => client.get('/api/v1/model-config')
 
-export const putModelConfig = (body: {
-  chatProvider: string
-  chatModel: string
-  chatBaseUrl?: string
-  chatKey?: string
-  embedModel: string
-  embedDim: number
-  rerankModel?: string
-  vlmModel?: string
-}): Promise<unknown> => client.put('/api/v1/admin/model-config', body)
+export const putModelConfig = (body: { section: ModelTarget | 'advanced' } & Record<string, unknown>): Promise<unknown> =>
+  client.put('/api/v1/admin/model-config', body)
 
 export const listAudit = (params: {
   action?: string

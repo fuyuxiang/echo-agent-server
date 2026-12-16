@@ -200,7 +200,7 @@ export class Retriever {
 
     // 精排
     const rerankT0 = Date.now()
-    const ranked = await rerankSafely(
+    const ranked = !this.deps.cfg.rerankEnabled ? null : await rerankSafely(
       this.deps.reranker,
       req.query,
       pool.map((c) => ({ id: c.chunkId, text: this.relevanceText(c) })),

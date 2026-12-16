@@ -59,34 +59,12 @@ describe('OCR cfg 注入', () => {
   afterEach(() => vi.restoreAllMocks())
 })
 
-describe('OCR 兼容旧调用', () => {
-  it('不传 cfg 时回退到 env;未配 env → 占位', async () => {
-    const prev = process.env.ECHO_OCR_URL
-    delete process.env.ECHO_OCR_URL
-    try {
-      const c = createOcrClient()
-      expect(c.configured).toBe(false)
-    } finally {
-      if (prev) process.env.ECHO_OCR_URL = prev
-    }
-  })
-
-  it('不传 cfg 时若 env 已设 → 走 fetch', async () => {
-    const prev = process.env.ECHO_OCR_URL
-    process.env.ECHO_OCR_URL = 'https://ocr-env.test/v1'
-    const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ text: 'env-based' }), { status: 200 })
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    try {
-      const c = createOcrClient()
-      expect(c.configured).toBe(true)
-      const text = await c.extractFromImage(Buffer.from('xxx'))
-      expect(text).toBe('env-based')
-    } finally {
-      if (prev) process.env.ECHO_OCR_URL = prev
-      else delete process.env.ECHO_OCR_URL
-      vi.restoreAllMocks()
-    }
-  })
+it('未注入服务时不从旧环境变量恢复已删除的配置', () => {
+  vi.stubEnv('ECHO_OCR_URL', 'https://obsolete.example/v1')
+  try {
+    expect(createOcrClient().configured).toBe(false)
+    expect(createOcrClient(testConfig()).configured).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })

@@ -26,12 +26,12 @@ export function createTranscriptionClient(
   warn?: (message: string) => void,
   chat?: EffectiveChatConfig
 ): TranscriptionClient {
-  const explicitUrl = cfg?.transcribeUrl ?? process.env.ECHO_TRANSCRIBE_URL
+  const explicitUrl = cfg?.transcribeUrl
   const autoMinimax = !explicitUrl && chat?.configured && /minimax-m3/i.test(chat.model ?? '')
   const url = explicitUrl ?? (autoMinimax ? `${chat!.baseUrl}/speech_to_text` : undefined)
   const minimax = !!url && /\/speech_to_text\/?$/.test(url)
-  const key = cfg?.transcribeKey ?? process.env.ECHO_TRANSCRIBE_KEY ?? (autoMinimax ? chat?.key ?? undefined : undefined)
-  const configuredModel = cfg?.transcribeModel ?? process.env.ECHO_TRANSCRIBE_MODEL ?? 'whisper-1'
+  const key = cfg?.transcribeKey ?? (autoMinimax ? chat?.key ?? undefined : undefined)
+  const configuredModel = cfg?.transcribeModel ?? 'whisper-1'
   const model = minimax && configuredModel === 'whisper-1' ? 'asr-1.0' : configuredModel
   const timeoutMs = cfg?.transcribeTimeoutMs ?? 10 * 60_000
   if (!url) {

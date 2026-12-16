@@ -1,12 +1,13 @@
-import { randomUUID } from 'node:crypto'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { z } from 'zod'
 import { settings } from '../gateway/usage.js'
 import { deviceKey, gatewayBaseUrl } from '../gateway/keys.js'
-import type { FastifyInstance } from 'fastify'
-import { z } from 'zod'
 import { ok, fail } from '../reply.js'
-import { encryptSecret, deriveKey } from '../crypto.js'
+import { decryptSecret, deriveKey } from '../crypto.js'
 import { requireAdmin, type AuthedRequest } from '../auth/jwt.js'
-import { loadConfigFromDb } from '../config.js'
+import { loadConfigFromDb, lastCheck, modelRow, publishSettings, type ModelRow } from '../models/model-settings.js'
+import { officialBase, parseChanges } from '../models/model-input.js'
+import { checkConnection, type Connection } from '../models/connection-check.js'
 import { createEmbedder } from '../models/embedder.js'
 import { createReranker } from '../models/reranker.js'
 import { resolveChatConfig } from '../models/chat-config.js'
@@ -15,217 +16,155 @@ import { createOcrClient } from '../kb/services/ocr.js'
 import { createTranscriptionClient } from '../kb/services/transcription.js'
 import { VECTOR_INDEX_DIM } from '../kb/vector-schema.js'
 
-/** PUT 时的 warn,落到 stderr —— 与启动期 createEmbedder/createReranker 保持一致。 */
-const hotWarn = (m: string): void => {
-  // eslint-disable-next-line no-console
-  console.warn(`[echo-server] ${m}`)
-}
-
-const ROW_ID = 'default'
-
-const PutSchema = z.object({
-  chatProvider: z.string().min(1),
-  chatModel: z.string().min(1),
-  chatBaseUrl: z.string().optional(),
-  // 留空表示保留现有 Key,不是清空 —— 管理员改模型名时不该被迫重输密钥。
-  chatKey: z.string().optional(),
-  clearCredential:z.boolean().optional(),
-  embedModel: z.string().min(1),
-  embedDim: z.coerce.number().int().positive(),
-  rerankModel: z.string().optional(),
-  vlmModel: z.string().optional()
-})
+const testSchema = z.object({
+  target: z.enum(['chat', 'embed', 'rerank']).default('chat'),
+  draft: z.record(z.string(), z.unknown()).optional()
+}).strict()
 
 export function registerModelConfigRoutes(app: FastifyInstance): void {
-  const { db, cfg } = app.deps
-  const masterKey = deriveKey(cfg.masterKey)
+  const { db } = app.deps
+  const masterKey = deriveKey(app.deps.cfg.masterKey)
+  const admin = { preHandler: [app.authenticate, requireAdmin] }
+  const actor = (req: FastifyRequest) => (req as AuthedRequest).claims.sub
 
-  /**
-   * 实际生效的模型能力。
-   *
-   * 配置里的 embedModel 是"打算用什么",这里是"真正在跑什么" —— 未配置
-   * ECHO_EMBED_URL 时后者是占位实现。两者不一致时管理端要能看出来,否则
-   * 会把"检索质量差"归因到文档质量上。
-   *
-   * 关键:每次调用都从 app.deps 现读 embedder / reranker,而不是在注册时
-   * 解构出闭包常量 —— 因为 PUT 会替换 deps 上的实例,解构出来的旧引用会
-   * 永远指向"第一次启动时的"模型,让 GET 显示过期信息。
-   */
-  const runtimeModels = (): Record<string, unknown> => {
-    const e = app.deps.embedder
-    const r = app.deps.reranker
-    return {
-      revision: settings(db).revision,
-      connectionCheck: db.prepare('SELECT success,http_status AS httpStatus,latency_ms AS latencyMs,message,created_at AS checkedAt FROM model_connection_checks WHERE revision=? ORDER BY created_at DESC,rowid DESC LIMIT 1').get(settings(db).revision)??null,
-      runtime: {
-        embedder: e.model,
-        embedDim: e.dim,
-        dimensionCompatible: e.dim === VECTOR_INDEX_DIM,
-        semantic: e.semantic,
-        reranker: r.model,
-        crossEncoder: r.crossEncoder,
-        productionReady: e.semantic && r.crossEncoder && e.dim === VECTOR_INDEX_DIM
+  function publish(row: ModelRow, user: string, gateway?: string) {
+    const clients = db.transaction(() => {
+      publishSettings(db, row, user)
+      if (gateway) {
+        const g = JSON.parse(gateway)
+        db.prepare(`UPDATE gateway_settings SET models_json=?,public_base_url=?,max_output_tokens=?,protocols=?,
+          input_price=?,cached_price=?,output_price=?,currency=? WHERE id='default'`)
+          .run(g.models_json ?? '{}', g.public_base_url, g.max_output_tokens, g.protocols,
+            g.input_price, g.cached_price, g.output_price, g.currency)
       }
-    }
+      const cfg = loadConfigFromDb(db, app.deps.cfg)
+      const chat = resolveChatConfig(db, cfg)
+      if (gateway && chat.credentialError) throw new Error('历史密钥无法解密')
+      const vlmClient = createVlmClient(cfg, undefined, chat)
+      return {
+        cfg, embedder: createEmbedder(cfg), reranker: createReranker(cfg), vlmClient,
+        ocrClient: createOcrClient(cfg, undefined, vlmClient),
+        transcriptionClient: createTranscriptionClient(cfg, undefined, chat)
+      }
+    })()
+    // Retriever and the ingestion worker both read this live object.
+    Object.assign(app.deps, clients)
   }
 
-  /** 管理页面读取的脱敏模型配置。 */
-  app.get('/api/v1/model-config', { preHandler: [app.authenticate,requireAdmin] }, async (_req, reply) => {
-    const row = db.prepare('SELECT * FROM model_configs WHERE id = ?').get(ROW_ID) as
-      | Record<string, unknown>
-      | undefined
+  app.get('/api/v1/model-config', admin, async (_req, reply) => {
+    const row = modelRow(db)
+    const { cfg, embedder, reranker, vlmClient, ocrClient, transcriptionClient } = app.deps
     const chat = resolveChatConfig(db, cfg)
-
-    if (!row) {
-      return reply.send(
-        ok({
-          configured: chat.configured,
-          chatProvider: chat.provider,
-          chatModel: chat.model,
-          chatBaseUrl: chat.baseUrl,
-          embedModel: cfg.embedModel,
-          embedDim: cfg.embedDim,
-          rerankModel: cfg.rerankModel,
-          vlmModel: cfg.vlmModel ?? null,
-          hasCredential: !!chat.key,
-          credentialError: chat.credentialError,
-          source: chat.source,
-          proxied: true,
-          ...runtimeModels()
-        })
-      )
+    const checks = {
+      chat: lastCheck(db, 'chat', row), embed: lastCheck(db, 'embed', row), rerank: lastCheck(db, 'rerank', row)
     }
-
-    return reply.send(
-      ok({
-        configured: chat.configured,
-        chatProvider: chat.provider,
-        chatModel: chat.model,
-        chatBaseUrl: chat.baseUrl,
-        embedModel: row.embed_model,
-        embedDim: row.embed_dim,
-        rerankModel: row.rerank_model,
-        vlmModel: row.vlm_model,
-        // 管理页面使用此脱敏响应；桌面端从专用 client 路由同步完整凭证。
-        hasCredential: !!chat.key,
-        credentialError: chat.credentialError,
-        source: chat.source,
-        proxied: true,
-        updatedAt: row.updated_at,
-        ...runtimeModels()
-      })
-    )
+    const needsReindex = !!db.prepare(`SELECT 1 FROM documents WHERE status='ready'
+      AND index_model_version IS NOT NULL AND index_model_version<>? LIMIT 1`).get(embedder.model)
+    reply.header('cache-control', 'no-store')
+    return reply.send(ok({
+      configured: chat.configured, chatProvider: chat.provider, chatModel: chat.model, chatBaseUrl: chat.baseUrl,
+      hasCredential: !!chat.key, credentialError: chat.credentialError, source: chat.source, proxied: true,
+      projectChatModels: cfg.projectChatModels,
+      embedModel: cfg.embedModel, embedDim: cfg.embedDim, embedUrl: row.embed_url, hasEmbedKey: !!row.embed_key_enc,
+      rerankModel: cfg.rerankModel, rerankUrl: row.rerank_url, hasRerankKey: !!row.rerank_key_enc,
+      rerankEnabled: cfg.rerankEnabled,
+      vlmModel: row.vlm_model, vlmUrl: row.vlm_url, vlmUseChat: cfg.vlmUseChat, hasVlmKey: !!row.vlm_key_enc,
+      ocrUrl: row.ocr_url, hasOcrKey: !!row.ocr_key_enc,
+      transcribeUrl: row.transcribe_url, transcribeModel: cfg.transcribeModel, hasTranscribeKey: !!row.transcribe_key_enc,
+      transcribeTimeoutMs: cfg.transcribeTimeoutMs, requiredCapabilities: JSON.parse(row.required_capabilities),
+      updatedAt: row.updated_at, revision: settings(db).revision, connectionCheck: checks.chat, checks,
+      runtime: {
+        embedder: embedder.model, embedDim: embedder.dim, dimensionCompatible: embedder.dim === VECTOR_INDEX_DIM,
+        semantic: embedder.semantic, needsReindex, reranker: reranker.model, crossEncoder: reranker.crossEncoder,
+        productionReady: embedder.semantic && (!cfg.rerankEnabled || reranker.crossEncoder) && embedder.dim === VECTOR_INDEX_DIM,
+        vlm: vlmClient.configured, ocr: ocrClient.configured, transcription: transcriptionClient.configured
+      }
+    }))
   })
 
-  /**
-   * 桌面端登录后的模型配置同步入口。
-   *
-   * 与管理页面的脱敏 GET 分开，避免管理页面无意间把明文凭证留在 DOM、
-   * 浏览器缓存或调试日志中。桌面端仅在组织登录完成后调用此接口，并将
-   * 返回值写入与用户手工模型相同的本地 provider/model 配置。
-   */
-  app.get(
-    '/api/v1/client/model-config',
-    { preHandler: app.authenticate },
-    async (req, reply) => {
-      const chat = resolveChatConfig(db, cfg)
-      const claims = (req as AuthedRequest).claims
-      const issued = chat.configured ? deviceKey(db,cfg,claims.sub,claims.device ?? 'default') : null
-      app.audit(req, 'model_config_download', ROW_ID, {
-        configured: chat.configured,
-        model: chat.model,
-        provider: chat.provider
-      })
-      reply.header('cache-control', 'no-store')
-      return reply.send(ok({
-        configured: chat.configured,
-        chatProvider: 'openai-compatible',
-        chatModel: chat.model,
-        configRevision: settings(db).revision,
-        chatBaseUrl: gatewayBaseUrl(db,`${req.protocol}://${req.host}`),
-        chatKey: issued?.key ?? null,
-        credentialId: issued?.id ?? null,
-        proxied: true,
-        credentialError: chat.credentialError,
-        source: chat.source
-      }))
+  app.get('/api/v1/client/model-config', { preHandler: app.authenticate }, async (req, reply) => {
+    const { cfg } = app.deps
+    const chat = resolveChatConfig(db, cfg)
+    const claims = (req as AuthedRequest).claims
+    const issued = chat.configured ? deviceKey(db, cfg, claims.sub, claims.device ?? 'default') : null
+    app.audit(req, 'model_config_download', 'default', {
+      configured: chat.configured, model: chat.model, provider: chat.provider
+    })
+    reply.header('cache-control', 'no-store')
+    return reply.send(ok({
+      configured: chat.configured, chatProvider: 'openai-compatible', chatModel: chat.model,
+      configRevision: settings(db).revision, chatBaseUrl: gatewayBaseUrl(db, `${req.protocol}://${req.host}`),
+      chatKey: issued?.key ?? null, credentialId: issued?.id ?? null, proxied: true,
+      credentialError: chat.credentialError, source: chat.source
+    }))
+  })
+
+  app.put('/api/v1/admin/model-config', admin, async (req, reply) => {
+    let row: ModelRow
+    try {
+      row = parseChanges(req.body, modelRow(db), masterKey)
+    } catch (error) {
+      return reply.code(400).send(fail(4001, (error as Error).message))
     }
-  )
-
-  app.put(
-    '/api/v1/admin/model-config',
-    { preHandler: [app.authenticate, requireAdmin] },
-    async (req, reply) => {
-      const parsed = PutSchema.safeParse(req.body ?? {})
-      if (!parsed.success) {
-        return reply.code(400).send(fail(4001, `参数错误: ${parsed.error.issues[0]?.message}`))
-      }
-      const v = parsed.data
-      if (v.embedDim !== VECTOR_INDEX_DIM) {
-        return reply.code(409).send(
-          fail(
-            4092,
-            `当前向量索引维度固定为 ${VECTOR_INDEX_DIM}，不能热切换为 ${v.embedDim}；请先执行全量重建索引迁移`
-          )
-        )
-      }
-      if(v.chatBaseUrl) {try { const url=new URL(v.chatBaseUrl); if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash) throw new Error() }catch{return reply.code(400).send(fail(4001,'上游地址必须为有效的 HTTP(S) Base URL'))}}
-      const actor = (req as AuthedRequest).claims.sub
-      db.prepare('INSERT INTO model_config_history(id,config_json,gateway_json,actor_id,created_at) VALUES(?,?,?,?,?)').run(randomUUID(),JSON.stringify(db.prepare("SELECT * FROM model_configs WHERE id='default'").get()??null),JSON.stringify(db.prepare("SELECT * FROM gateway_settings WHERE id='default'").get()),actor,Date.now())
-      const enc = v.chatKey ? encryptSecret(v.chatKey, masterKey) : null
-
-      db.prepare(
-        `INSERT INTO model_configs (id, chat_provider, chat_model, chat_base_url,
-                                    chat_key_enc, embed_model, embed_dim,
-                                    rerank_model, vlm_model, updated_by, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)
-         ON CONFLICT(id) DO UPDATE SET
-           chat_provider = excluded.chat_provider,
-           chat_model    = excluded.chat_model,
-           chat_base_url = excluded.chat_base_url,
-           chat_key_enc  = CASE WHEN ? THEN NULL ELSE COALESCE(excluded.chat_key_enc, model_configs.chat_key_enc) END,
-           embed_model   = excluded.embed_model,
-           embed_dim     = excluded.embed_dim,
-           rerank_model  = excluded.rerank_model,
-           vlm_model     = excluded.vlm_model,
-           updated_by    = excluded.updated_by,
-           updated_at    = excluded.updated_at`
-      ).run(
-        ROW_ID,
-        v.chatProvider,
-        v.chatModel,
-        v.chatBaseUrl ?? null,
-        enc,
-        v.embedModel,
-        v.embedDim,
-        v.rerankModel ?? null,
-        v.vlmModel ?? null,
-        actor,
-        Date.now(),
-        v.clearCredential?1:0
-      )
-
-      db.prepare("UPDATE gateway_settings SET revision=revision+1,updated_at=? WHERE id='default'").run(Date.now())
-      // 热加载:把 DB 行覆盖到 cfg 后,立刻重建 embedder 与 reranker,
-      // 并赋回 app.deps。由于 Retriever(this.deps === app.deps)持有同一
-      // 对象引用,下一次请求会同时拿到新实例 —— 不需要锁,不需要重启。
-      const newCfg = loadConfigFromDb(db, cfg)
-      app.deps.cfg = newCfg
-      app.deps.embedder = createEmbedder(newCfg, hotWarn)
-      app.deps.reranker = createReranker(newCfg, hotWarn)
-      const newChat = resolveChatConfig(db, newCfg)
-      app.deps.vlmClient = createVlmClient(newCfg, hotWarn, newChat)
-      app.deps.ocrClient = createOcrClient(newCfg, hotWarn, app.deps.vlmClient)
-      app.deps.transcriptionClient = createTranscriptionClient(newCfg, hotWarn, newChat)
-
-      app.audit(req, 'config_change', ROW_ID, {
-        chatModel: v.chatModel,
-        embedModel: v.embedModel,
-        embedDim: v.embedDim,
-        rerankModel: v.rerankModel,
-        vlmModel: v.vlmModel
-      })
-      return reply.send(ok({ updated: true }))
+    if (row.embed_dim !== VECTOR_INDEX_DIM) {
+      return reply.code(409).send(fail(4092, `当前向量索引维度固定为 ${VECTOR_INDEX_DIM}，请先执行全量重建索引迁移`))
     }
-  )
+    publish(row, actor(req))
+    app.audit(req, 'config_change', 'default', {
+      chatModel: row.chat_model, embedModel: row.embed_model, embedDim: row.embed_dim,
+      rerankModel: row.rerank_model, vlmModel: row.vlm_model
+    })
+    return reply.send(ok({ updated: true }))
+  })
+
+  app.post('/api/v1/admin/model-config/test', admin, async (req, reply) => {
+    const parsed = testSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return reply.code(400).send(fail(4001, '测试参数错误'))
+    const { target, draft } = parsed.data
+    const current = modelRow(db)
+    let row: ModelRow
+    try {
+      row = draft ? parseChanges({ ...draft, section: target }, current, masterKey) : current
+    } catch (error) {
+      return reply.code(400).send(fail(4001, (error as Error).message))
+    }
+    const connection: Connection = {
+      url: target === 'chat' ? `${(row.chat_base_url || officialBase).replace(/\/$/, '')}/chat/completions`
+        : row[`${target}_url`] || '',
+      model: row[`${target}_model`] || ''
+    }
+    const encrypted = row[`${target}_key_enc`]
+    try {
+      if (encrypted) connection.key = decryptSecret(encrypted, masterKey)
+    } catch {
+      return reply.code(409).send(fail(4091, '已保存的密钥无法解密，请重新填写'))
+    }
+    if (!connection.model || !connection.url || (target === 'chat' && !connection.key) ||
+      (target === 'rerank' && !row.rerank_enabled)) {
+      return reply.code(409).send(fail(4091, '请先启用并填写完整的模型连接信息'))
+    }
+    const result = await checkConnection(db, target, connection, current[`${target}_revision`], !!draft)
+    app.audit(req, 'config_change', 'connection_test', { target, success: result.success, httpStatus: result.httpStatus })
+    return reply.send(ok(result))
+  })
+
+  app.post('/api/v1/admin/model-config/history/:id/restore', admin, async (req, reply) => {
+    const { id } = req.params as { id: string }
+    const snapshot = db.prepare('SELECT config_json, gateway_json FROM model_config_history WHERE id=?')
+      .get(id) as { config_json: string; gateway_json: string } | undefined
+    if (!snapshot) return reply.code(404).send(fail(4041, '配置历史不存在'))
+    const old = JSON.parse(snapshot.config_json)
+    if (!old) return reply.code(409).send(fail(4091, '此记录没有可恢复的数据库配置'))
+    // Snapshots from before the migration only contain model names and chat settings.
+    // Keep the independent endpoints and credentials that were absent at that time.
+    const row: ModelRow = { ...modelRow(db), ...old }
+    if (row.embed_dim !== VECTOR_INDEX_DIM) return reply.code(409).send(fail(4092, '历史配置与索引维度不兼容'))
+    try {
+      publish(row, actor(req), snapshot.gateway_json)
+    } catch {
+      return reply.code(409).send(fail(4091, '无法读取历史配置或解密密钥，当前配置未变更'))
+    }
+    app.audit(req, 'config_change', id, { modelConfigRestored: true })
+    return reply.send(ok({ updated: true }))
+  })
 }

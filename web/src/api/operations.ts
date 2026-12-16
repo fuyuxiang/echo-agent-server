@@ -1,5 +1,5 @@
 import client from './client';
-import type { DocStatus } from '../types';
+import type { DocStatus, ModelTarget, ConnectionCheck } from '../types';
 
 export interface KnowledgeSummary {
     windowDays: number;
@@ -44,7 +44,8 @@ export const putQuota = (id: string, body: unknown): Promise<any> => client.put(
 export const deleteQuota = (id: string): Promise<any> => client.delete(`/api/v1/quotas/${id}`);
 export const getGatewaySettings = (): Promise<any> => client.get('/api/v1/gateway/settings');
 export const putGatewaySettings = (body: unknown): Promise<any> => client.put('/api/v1/gateway/settings', body);
-export const testModel = (): Promise<any> => client.post('/api/v1/admin/model-config/test');
+export const testModel = (target: ModelTarget, draft?: Record<string, unknown>): Promise<ConnectionCheck> =>
+    client.post('/api/v1/admin/model-config/test', { target, draft });
 export interface ProcessingJob {
     id: string;
     docId: string;

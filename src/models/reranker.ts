@@ -68,7 +68,7 @@ class RemoteReranker implements Reranker {
  * 词汇重叠打分。不是交叉编码器,只是个可用的占位实现。
  *
  * 与 hash 嵌入同理:让链路在没有模型文件时也能跑通、能测试。真实精排
- * 需要 bge-reranker-v2-m3 这类 cross-encoder,配 ECHO_RERANK_URL 或
+ * 需要 bge-reranker-v2-m3 这类 cross-encoder,配精排接口或
  * 本地 ONNX。方案里标了必须实测目标机器上 100 对的耗时 —— 超 200ms
  * 就得换 base 版或改远端。
  */
@@ -125,11 +125,12 @@ class LexicalReranker implements Reranker {
 }
 
 export function createReranker(cfg: Config, warn?: (m: string) => void): Reranker {
+  if (!cfg.rerankEnabled) return new LexicalReranker()
   if (cfg.rerankUrl) {
     return new RemoteReranker(cfg.rerankModel, cfg.rerankUrl, cfg.rerankKey)
   }
   warn?.(
-    '未配置 ECHO_RERANK_URL,回退到词汇重叠打分 —— 非交叉编码器,准确率显著低于生产配置'
+    '未配置检索精排接口,回退到词汇重叠打分 —— 非交叉编码器,准确率显著低于生产配置'
   )
   return new LexicalReranker()
 }
