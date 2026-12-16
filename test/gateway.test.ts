@@ -35,6 +35,7 @@ describe('user gateway lifecycle and accounting', () => {
         expect(a.chatKey).toBe(again.chatKey);
         expect(a.chatKey).not.toBe(b.chatKey);
         expect(a.chatBaseUrl).toMatch(/\/api\/v1\/llm\/v1$/);
+        expect(a.chatModels).toEqual([{ id: 'approved' }]);
         expect(JSON.stringify(a)).not.toContain('UPSTREAM-ONLY');
         expect((await app.inject({ url: '/api/v1/admin/users', headers: bearer(a.chatKey) })).statusCode).toBe(401);
     });
@@ -49,6 +50,44 @@ describe('user gateway lifecycle and accounting', () => {
         expect(call[1].headers.authorization).toBe('Bearer UPSTREAM-ONLY');
         const row = db.prepare('SELECT * FROM model_calls').get() as any;
         expect(row).toMatchObject({ user_id: aliceId, key_id: a.credentialId, input_tokens: 100, output_tokens: 40, cached_tokens: 20, reasoning_tokens: 5, total_tokens: 140, accounting_state: 'complete', reserved_tokens: 0 });
+    });
+    it('publishes the seven Ark Plan choices and routes each one through the shared gateway', async () => {
+        const baseUrl = 'https://ark.cn-beijing.volces.com/api/plan/v3';
+        const save = (payload: Record<string, string>) => app.inject({
+            method: 'PUT', url: '/api/v1/admin/model-config', headers: bearer(admin),
+            payload: { section: 'chat', ...payload }
+        });
+        expect((await save({ chatBaseUrl: baseUrl + '0', chatKey: 'PLAN-KEY' })).statusCode).toBe(400);
+        expect((await save({ chatBaseUrl: baseUrl + '/', chatKey: 'PLAN-KEY' })).statusCode).toBe(200);
+        expect((await save({ chatBaseUrl: baseUrl, chatModel: 'ignored-admin-input' })).statusCode).toBe(200);
+        const device = await key(alice);
+        const models = [
+            ['deepseek-v4-flash', 'deepseek-v4-flash'],
+            ['minimax-m4', 'minimax-m4'],
+            ['glm-5.4', 'glm-5.4'],
+            ['glm-5.3', 'glm-5.3-flash'],
+            ['doubao-seed-2.1-pro', 'doubao-seed-2.1-pro'],
+            ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash-1214'],
+            ['kimi-k3', 'kimi-k3.1-pro']
+        ];
+        expect(device.chatModel).toBe('deepseek-v4-flash');
+        expect(device.chatModels).toEqual(models.map(([id]) => ({ id, contextWindow: 1_000_000 })));
+        expect(JSON.stringify(device)).not.toContain('PLAN-KEY');
+        const catalog = await app.inject({ url: '/api/v1/llm/v1/models', headers: bearer(device.chatKey) });
+        expect(catalog.json().data.map((model: { id: string }) => model.id)).toEqual(models.map(([id]) => id));
+
+        for (const [id, upstreamId] of models) {
+            const response = await chat(device.chatKey, { model: id, extra: { model: 'unapproved' } });
+            expect(response.statusCode).toBe(200);
+            const call = vi.mocked(fetch).mock.lastCall;
+            expect(call?.[0]).toBe(baseUrl + '/chat/completions');
+            expect(JSON.parse(call?.[1]?.body as string).model).toBe(upstreamId);
+            expect(call?.[1]?.headers).toMatchObject({ authorization: 'Bearer PLAN-KEY' });
+        }
+        expect((await chat(device.chatKey, { model: 'unapproved' })).statusCode).toBe(400);
+        expect(fetch).toHaveBeenCalledTimes(7);
+        expect((await chat(device.chatKey)).statusCode).toBe(200);
+        expect(JSON.parse(vi.mocked(fetch).mock.lastCall?.[1]?.body as string).model).toBe('deepseek-v4-flash');
     });
     it('keeps missing usage unknown, reserves it, and supports audited reconciliation once', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => respond({ choices: [] })));

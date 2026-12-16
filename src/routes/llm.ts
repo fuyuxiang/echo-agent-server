@@ -5,7 +5,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { ok, fail } from '../reply.js'
 import type { AuthedRequest } from '../auth/jwt.js'
-import { resolveChatConfig } from '../models/chat-config.js'
+import { desktopChatModels, resolveChatConfig } from '../models/chat-config.js'
+import { arkAgentPlanModels, isArkAgentPlanBaseUrl } from '../models/ark-agent-plan.js'
 
 /**
  * OpenAI-compatible chat proxy.
@@ -79,12 +80,19 @@ export function registerLlmRoutes(app: FastifyInstance): void {
       const { extra, ...incoming } = parsed.data as typeof parsed.data & {
         extra?: Record<string, unknown>
       }
+      const chatProtocol = ['chat', 'responses', 'anthropic'].includes(protocol)
+      let upstreamModel = m.model
+      if (chatProtocol && isArkAgentPlanBaseUrl(m.baseUrl) && incoming.model !== undefined) {
+        const selected = arkAgentPlanModels.find(model => model.id === incoming.model)
+        if (!selected) return proxyError(reply, openAiCompatible, 400, 4001, '该模型不在组织可用模型列表中')
+        upstreamModel = selected.upstreamId
+      }
       const upstreamBody: Record<string, any> = {
         ...incoming,
         ...(extra ?? {}),
         // Server-side configuration is authoritative. This prevents a caller
         // from selecting an unapproved or unexpectedly expensive model.
-        model: m.model,
+        model: upstreamModel,
         stream: parsed.data.stream
       }
 
@@ -120,7 +128,7 @@ export function registerLlmRoutes(app: FastifyInstance): void {
           },
           body: JSON.stringify(upstreamBody),
           signal: ctrl.signal
-        }, {source:['chat','responses','anthropic'].includes(protocol)?'desktop_chat':protocol,model:m.model,protocol,units:protocol==='images'?{requestedImages:Number(upstreamBody.n??1)}:protocol==='speech'?{inputCharacters:Array.from(String(upstreamBody.input??upstreamBody.text??'')).length}:undefined})
+        }, {source:chatProtocol?'desktop_chat':protocol,model:upstreamModel,protocol,units:protocol==='images'?{requestedImages:Number(upstreamBody.n??1)}:protocol==='speech'?{inputCharacters:Array.from(String(upstreamBody.input??upstreamBody.text??'')).length}:undefined})
       } catch (e) {
         clearTimeout(timer)
         reply.raw.off('close', abortOnDisconnect)
@@ -220,7 +228,8 @@ export function registerLlmRoutes(app: FastifyInstance): void {
   })
   app.get('/api/v1/llm/v1/models',routeOptions,async(_req,reply)=>{
     const m=resolveChatConfig(db,app.deps.cfg)
-    return reply.send({object:'list',data:m.configured?[{id:m.model,object:'model',created:0,owned_by:'echo'}]:[]})
+    const data = desktopChatModels(m).map(({ id }) => ({ id, object: 'model', created: 0, owned_by: 'echo' }))
+    return reply.send({ object: 'list', data })
   })
 
   app.get('/api/v1/llm/health', { preHandler: app.authenticate }, async (_req, reply) => {

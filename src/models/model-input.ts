@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ProjectModelId } from '../config.js'
 import { encryptSecret } from '../crypto.js'
+import { arkAgentPlanBaseUrl, arkAgentPlanDefaultModel, isArkAgentPlanBaseUrl } from './ark-agent-plan.js'
 import type { ModelRow } from './model-settings.js'
 
 export const officialBase = 'https://api.openai.com/v1'
@@ -16,7 +17,7 @@ const name = z.string().trim().min(1).max(256)
 const secret = z.string().trim().max(16384).optional()
 const clear = z.boolean().optional()
 const chat = {
-  chatProvider: name, chatModel: name, chatBaseUrl: endpoint.optional(),
+  chatProvider: name.optional(), chatModel: z.unknown().optional(), chatBaseUrl: endpoint.optional(),
   chatKey: secret, clearCredential: clear,
   projectChatModels: z.array(ProjectModelId).max(40).optional()
 }
@@ -57,8 +58,17 @@ export function parseChanges(body: unknown, current: ModelRow, key: Buffer) {
   if (!result.success) throw new Error(result.error.issues[0]?.message || '参数错误')
   const v: Input = result.data
   const next = { ...current }
-  if (v.chatProvider !== undefined) next.chat_provider = v.chatProvider
-  if (v.chatModel !== undefined) next.chat_model = v.chatModel
+  let chatBaseUrl = v.chatBaseUrl
+  if (target === 'chat' || target === 'all') {
+    if (isArkAgentPlanBaseUrl(chatBaseUrl ?? current.chat_base_url)) {
+      chatBaseUrl = arkAgentPlanBaseUrl
+      next.chat_provider = 'openai-compatible'
+      next.chat_model = arkAgentPlanDefaultModel
+    } else {
+      next.chat_provider = name.parse(v.chatProvider)
+      next.chat_model = name.parse(v.chatModel)
+    }
+  }
   if (v.projectChatModels) next.project_chat_models = JSON.stringify([...new Set(v.projectChatModels)])
   if (v.embedModel !== undefined) next.embed_model = v.embedModel
   if (v.embedDim !== undefined) next.embed_dim = v.embedDim
@@ -88,7 +98,7 @@ export function parseChanges(body: unknown, current: ModelRow, key: Buffer) {
       }
     }
   }
-  updateConnection('chat', v.chatBaseUrl, v.chatKey, v.clearCredential)
+  updateConnection('chat', chatBaseUrl, v.chatKey, v.clearCredential)
   updateConnection('embed', v.embedUrl, v.embedKey, v.clearEmbedKey)
   updateConnection('rerank', v.rerankUrl, v.rerankKey, v.clearRerankKey)
   updateConnection('vlm', v.vlmUrl, v.vlmKey, v.clearVlmKey)

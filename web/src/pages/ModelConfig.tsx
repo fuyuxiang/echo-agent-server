@@ -6,6 +6,7 @@ import * as api from '../api'
 import * as ops from '../api/operations'
 import type { ConnectionCheck, ModelConfig as Config, ModelTarget } from '../types'
 import { fmtTime } from '../utils/format'
+import { arkAgentPlanModels, isArkAgentPlanBaseUrl } from '../../../src/models/ark-agent-plan'
 
 type Section = ModelTarget | 'advanced'
 type SectionProps = { cfg: Config; reload: () => Promise<void> }
@@ -51,26 +52,31 @@ function KeyField({ name, saved, label, clearName, disabled = false }: {
 }
 
 function MainFields({ cfg }: { cfg: Config }) {
+  const form = Form.useFormInstance()
+  const baseUrl = Form.useWatch('chatBaseUrl', form) ?? cfg.chatBaseUrl
+  const arkPlan = isArkAgentPlanBaseUrl(baseUrl)
   return <>
     {cfg.credentialError && <Alert showIcon type="error" message="主模型密钥无法解密，请重新填写" />}
     <div className="model-fields">
-      <Form.Item name="chatProvider" label="接口类型" rules={[{ required: true }]}>
+      {!arkPlan && <Form.Item name="chatProvider" label="接口类型" rules={[{ required: true }]}>
         <Select options={[
           { value: 'openai-compatible', label: 'OpenAI 兼容服务（含 MiniMax）' },
           { value: 'openai', label: 'OpenAI 官方接口' }
         ]} />
-      </Form.Item>
-      <Form.Item name="chatModel" label="主模型名称" rules={[{ required: true, whitespace: true, message: '请填写模型名称' }]}>
+      </Form.Item>}
+      {!arkPlan && <Form.Item name="chatModel" label="主模型名称" rules={[{ required: true, whitespace: true, message: '请填写模型名称' }]}>
         <Input placeholder="填写供应商提供的模型名称" />
-      </Form.Item>
-      <Form.Item name="chatBaseUrl" label="上游 Base URL" extra="使用 OpenAI 官方接口时可留空">
+      </Form.Item>}
+      <Form.Item name="chatBaseUrl" label="上游 Base URL" extra={arkPlan
+        ? `会向客户端提供 ${arkAgentPlanModels.length} 个火山方舟 Agent Plan 模型。`
+        : '使用 OpenAI 官方接口时可留空'}>
         <Input placeholder="https://example.com/v1" autoComplete="off" />
       </Form.Item>
       <KeyField name="chatKey" saved={cfg.hasCredential} label="上游 API Key" clearName="clearCredential" />
     </div>
-    <Form.Item name="projectChatModels" label="项目可选模型" extra="与主模型共用连接。按回车或逗号添加，留空时项目仅使用主模型。">
+    {!arkPlan && <Form.Item name="projectChatModels" label="项目可选模型" extra="与主模型共用连接。按回车或逗号添加，留空时项目仅使用主模型。">
       <Select mode="tags" tokenSeparators={[',', '，']} maxCount={40} placeholder="可选，填写额外授权的模型名称" />
-    </Form.Item>
+    </Form.Item>}
   </>
 }
 

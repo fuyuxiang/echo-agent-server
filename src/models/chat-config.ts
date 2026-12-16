@@ -1,6 +1,7 @@
 import type { Config } from '../config.js'
 import { decryptSecret, deriveKey } from '../crypto.js'
 import type { DB } from '../db/index.js'
+import { arkAgentPlanBaseUrl, arkAgentPlanContextWindow, arkAgentPlanDefaultModel, arkAgentPlanModels, isArkAgentPlanBaseUrl } from './ark-agent-plan.js'
 
 interface ChatConfigRow {
   chatProvider: string
@@ -41,22 +42,31 @@ export function resolveChatConfig(db: DB, cfg: Config, projectModelId?: string |
     }
   }
 
-  const defaultModel = row?.chatModel?.trim() || (row?.managed ? null : cfg.chatModel?.trim() || null)
-  const model = projectModelId == null ? defaultModel
-    : projectModelId === defaultModel || cfg.projectChatModels.includes(projectModelId) ? projectModelId : null
-  const source = row ? 'database' : defaultModel || key ? 'environment' : 'none'
   const baseUrl = row
     ? row.chatBaseUrl?.trim() || 'https://api.openai.com/v1'
     : cfg.chatBaseUrl?.trim() || 'https://api.openai.com/v1'
+  const arkPlan = isArkAgentPlanBaseUrl(baseUrl)
+  const defaultModel = arkPlan ? arkAgentPlanDefaultModel
+    : row?.chatModel?.trim() || (row?.managed ? null : cfg.chatModel?.trim() || null)
+  const model = projectModelId == null ? defaultModel
+    : projectModelId === defaultModel || cfg.projectChatModels.includes(projectModelId) ? projectModelId : null
+  const source = row ? 'database' : defaultModel || key ? 'environment' : 'none'
   return {
-    provider: row?.chatProvider?.trim() || cfg.chatProvider,
+    provider: arkPlan ? 'openai-compatible' : row?.chatProvider?.trim() || cfg.chatProvider,
     model,
-    baseUrl: baseUrl.replace(/\/$/, ''),
+    baseUrl: arkPlan ? arkAgentPlanBaseUrl : baseUrl.replace(/\/$/, ''),
     key,
     configured: !!model && !!key && !credentialError,
     source,
     credentialError
   }
+}
+
+export function desktopChatModels(chat: EffectiveChatConfig): { id: string; contextWindow?: number }[] {
+  if (!chat.configured || !chat.model) return []
+  return isArkAgentPlanBaseUrl(chat.baseUrl)
+    ? arkAgentPlanModels.map(({ id }) => ({ id, contextWindow: arkAgentPlanContextWindow }))
+    : [{ id: chat.model }]
 }
 
 /** Ids only. Approved project models use the organization's existing gateway. */

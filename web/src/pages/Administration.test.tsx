@@ -163,6 +163,20 @@ describe('complete administration journeys',()=>{
   expect(api.putModelConfig).toHaveBeenLastCalledWith(expect.objectContaining({section:'chat',chatModel:'edited-model'}))
   expect(ops.testModel).toHaveBeenCalledTimes(1)
  },20000)
+ it('saves an Ark Agent Plan connection using only its URL and key',async()=>{
+  vi.mocked(api.getModelConfig).mockResolvedValue({configured:false,chatProvider:'openai-compatible',chatModel:null,embedModel:'embed',embedDim:1024,hasCredential:false,proxied:true})
+  vi.mocked(api.putModelConfig).mockResolvedValue({updated:true})
+  renderPage(<ModelConfig/>)
+  const baseUrl=await screen.findByLabelText('上游 Base URL')
+  expect(screen.getByLabelText('主模型名称')).toBeVisible()
+  const planUrl='https://ark.cn-beijing.volces.com/api/plan/v3/'
+  fireEvent.change(baseUrl,{target:{value:planUrl}})
+  expect(screen.queryByLabelText('主模型名称')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('接口类型')).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('上游 API Key'),{target:{value:'plan-key'}})
+  fireEvent.click(screen.getByRole('button',{name:'保存主模型'}))
+  await waitFor(()=>expect(api.putModelConfig).toHaveBeenCalledWith({section:'chat',chatBaseUrl:planUrl,chatKey:'plan-key'}))
+ })
  it('allows disabling rerank without clearing its endpoint and shows advanced service controls',async()=>{
   vi.mocked(api.getModelConfig).mockResolvedValue({configured:false,chatProvider:'openai-compatible',chatModel:null,embedModel:'embed',embedDim:1024,hasCredential:false,proxied:true,rerankUrl:'https://kb/rerank',rerankEnabled:true})
   vi.mocked(api.putModelConfig).mockResolvedValue({updated:true})

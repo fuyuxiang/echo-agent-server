@@ -10,7 +10,8 @@ import { officialBase, parseChanges } from '../models/model-input.js'
 import { checkConnection, type Connection } from '../models/connection-check.js'
 import { createEmbedder } from '../models/embedder.js'
 import { createReranker } from '../models/reranker.js'
-import { resolveChatConfig } from '../models/chat-config.js'
+import { desktopChatModels, resolveChatConfig } from '../models/chat-config.js'
+import { arkAgentPlanBaseUrl, arkAgentPlanDefaultModel, isArkAgentPlanBaseUrl } from '../models/ark-agent-plan.js'
 import { createVlmClient } from '../kb/services/vlm.js'
 import { createOcrClient } from '../kb/services/ocr.js'
 import { createTranscriptionClient } from '../kb/services/transcription.js'
@@ -93,6 +94,7 @@ export function registerModelConfigRoutes(app: FastifyInstance): void {
     reply.header('cache-control', 'no-store')
     return reply.send(ok({
       configured: chat.configured, chatProvider: 'openai-compatible', chatModel: chat.model,
+      chatModels: desktopChatModels(chat),
       configRevision: settings(db).revision, chatBaseUrl: gatewayBaseUrl(db, `${req.protocol}://${req.host}`),
       chatKey: issued?.key ?? null, credentialId: issued?.id ?? null, proxied: true,
       credentialError: chat.credentialError, source: chat.source
@@ -128,10 +130,11 @@ export function registerModelConfigRoutes(app: FastifyInstance): void {
     } catch (error) {
       return reply.code(400).send(fail(4001, (error as Error).message))
     }
+    const arkPlan = target === 'chat' && isArkAgentPlanBaseUrl(row.chat_base_url)
     const connection: Connection = {
-      url: target === 'chat' ? `${(row.chat_base_url || officialBase).replace(/\/$/, '')}/chat/completions`
+      url: target === 'chat' ? `${arkPlan ? arkAgentPlanBaseUrl : (row.chat_base_url || officialBase).replace(/\/$/, '')}/chat/completions`
         : row[`${target}_url`] || '',
-      model: row[`${target}_model`] || ''
+      model: arkPlan ? arkAgentPlanDefaultModel : row[`${target}_model`] || ''
     }
     const encrypted = row[`${target}_key_enc`]
     try {
