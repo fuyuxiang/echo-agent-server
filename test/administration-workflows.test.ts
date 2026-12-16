@@ -157,7 +157,7 @@ describe('administrator product workflows',()=>{
   db.prepare("UPDATE users SET status='disabled' WHERE id=?").run(memberId)
   expect((await workspace()).activity).toEqual({totalUsers:1,activeUsers:0})
  })
- it('limits both workspace rankings to ten without truncating totals or the detailed rankings', async () => {
+ it('fills the workspace top ten after account deletion without changing historical usage', async () => {
   for (let i=1; i<=11; i++) {
    db.prepare(`INSERT INTO users(id,username,display_name,password_hash,role,status,clearance,token_version,created_at)
     VALUES(?,?,?,'','member','active',0,1,1)`).run('id'+i,'member'+i,'成员'+i)
@@ -173,6 +173,15 @@ describe('administrator product workflows',()=>{
    expect(usage[key]).toHaveLength(11)
    expect(workspace[key]).toEqual(usage[key].slice(0,10))
    expect(workspace[key][0].totalTokens).toBe(11)
+  }
+  db.prepare("UPDATE users SET deleted_at=?,status='disabled' WHERE id='id11'").run(Date.now())
+  db.prepare("UPDATE users SET status='disabled' WHERE id='id10'").run()
+  for (const suffix of ['?view=workspace', '']) {
+   const after = await get(suffix)
+   expect(after.rankings).toEqual(usage.rankings.slice(1))
+   expect(after.summary).toEqual(usage.summary)
+   expect(after.trend).toEqual(usage.trend)
+   expect(after.departments).toEqual(suffix ? workspace.departments : usage.departments)
   }
  })
  it('binds actual connection results to the saved revision and invalidates the badge on configuration changes',async()=>{

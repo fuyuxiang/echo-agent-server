@@ -119,7 +119,7 @@ export function registerGatewayAdminRoutes(app: FastifyInstance): void {
                    COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens,
                    SUM(CASE WHEN accounting_state!='complete' THEN 1 ELSE 0 END) AS unsettled
             FROM model_calls c LEFT JOIN users u ON u.id=c.user_id
-            WHERE ${where} ${workspace ? 'AND c.user_id IS NOT NULL' : ''}
+            WHERE ${where} AND u.deleted_at IS NULL ${workspace ? 'AND c.user_id IS NOT NULL' : ''}
             GROUP BY c.user_id HAVING SUM(c.total_tokens)>0
             ORDER BY totalTokens DESC, calls DESC, c.user_id LIMIT ?
         `).all(...args, workspace ? 10 : 100);

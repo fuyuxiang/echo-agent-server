@@ -205,8 +205,10 @@ describe('删除组织成员', () => {
     expect(replacement.scopes).toContain(`personal-${newId}`)
     expect(replacement.scopes).not.toContain(`personal-${id}`)
     expect(replacement.scopes).not.toContain(project.scopeId)
-    expect((await app.inject({ url: '/api/v1/usage', headers })).json().data.rankings)
-      .toMatchObject([{ userId: id, displayName: '小林', userDeleted: 1, totalTokens: 123 }])
+    const usage = (await app.inject({ url: '/api/v1/usage', headers })).json().data
+    expect(usage.rankings).toEqual([])
+    expect(usage.summary).toMatchObject({ calls: 1, totalTokens: 123 })
+    expect(usage.items).toMatchObject([{ userId: id, displayName: '小林', totalTokens: 123 }])
     expect(db.pragma('foreign_key_check')).toEqual([])
   })
 })
