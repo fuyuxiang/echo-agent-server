@@ -1,39 +1,28 @@
 import client from './client';
-import type { DocStatus, ModelTarget, ConnectionCheck } from '../types';
+import type { ModelTarget, ConnectionCheck } from '../types';
 
-export interface KnowledgeSummary {
-    windowDays: number;
-    total: number;
-    answered: number;
-    feedback: number;
-    negative?: number;
-    cited: { answers: number; documents: number };
-    trend?: { day: string; total: number; answered: number }[];
+export interface UsageRanking {
+    userId: string | null;
+    username: string | null;
+    displayName: string | null;
+    userDeleted: number;
+    departmentName: string | null;
+    totalTokens: number;
+    calls: number;
 }
 
-interface WorkspaceSummary {
-    documents: { ready: number | null };
-    memories: { total: number; expired: number | null };
-    operations: {
-        safetyPending: number;
-        safetyFailed: number;
-        isolated: number;
-        activeUsers: number;
-        failedJobs: number;
-        unsettledCalls: number;
-    };
-    recent: { id: string; title: string; status: DocStatus; updatedAt: number }[];
-    quality?: KnowledgeSummary;
-    model?: {
-        calls: number;
-        successful: number;
-        connection: { success: number; checkedAt: number } | null;
-    };
-    coverage?: { reported: number; total: number };
-    updatedAt?: number;
+export interface UsageDay { day: string; calls: number; knownCalls: number; totalTokens: number }
+
+export interface WorkspaceUsage {
+    summary: { calls: number; totalTokens: number };
+    coverage: { known: number };
+    activity: { activeUsers: number; totalUsers: number };
+    rankings: UsageRanking[];
+    departments: { departmentId: string; name: string; totalTokens: number; activeUsers: number }[];
+    trend: UsageDay[];
+    updatedAt: number;
 }
 
-export const getWorkspace = (): Promise<WorkspaceSummary> => client.get('/api/v1/admin/workspace');
 export const getUsage = (params: Record<string, unknown>): Promise<any> => client.get('/api/v1/usage', { params });
 export const exportUsage = (params: Record<string, unknown>): Promise<Blob> => client.get('/api/v1/usage/export', { params, responseType: 'blob' });
 export const getKeys = (userId?:string): Promise<any> => client.get('/api/v1/api-keys',{params:{userId}});

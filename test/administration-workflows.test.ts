@@ -127,6 +127,54 @@ describe('administrator product workflows',()=>{
   const ranking=(await app.inject({url:'/api/v1/usage',headers:headers()})).json().data.rankings
   expect(ranking).toHaveLength(1);expect(ranking[0]).toMatchObject({userId:memberId,totalTokens:300,calls:3})
  })
+ it('shares the usage ledger with the workspace and counts distinct enabled callers independently of token settlement', async () => {
+  db.prepare("INSERT INTO groups(id,name,created_at) VALUES ('new','产品部',1)").run()
+  db.prepare("UPDATE users SET department_id='new' WHERE id=?").run(memberId)
+  const call = db.prepare(`INSERT INTO model_calls(id,user_id,department_id,department_name,source,model,protocol,started_at,outcome,accounting_state,total_tokens)
+    VALUES(?,?,?,?,'desktop_chat','chat','chat',?,'succeeded',?,?)`)
+  call.run('before',adminId,'old','研发部',999,'complete',1000)
+  call.run('first',memberId,'old','研发部',1000,'complete',300)
+  call.run('second',memberId,'old','研发部',1200,'complete',100)
+  call.run('system',null,null,null,1300,'complete',500)
+  call.run('pending',adminId,'old','研发部',1500,'unknown',null)
+  const url='/api/v1/usage?from=1000&to=1500'
+  const workspace = async () => (await app.inject({url:url+'&view=workspace',headers:headers()})).json().data
+  const detail = (await app.inject({url,headers:headers()})).json().data
+  const overview = await workspace()
+  expect(overview.summary).toEqual(detail.summary)
+  expect(overview.trend).toEqual(detail.trend)
+  expect(overview.summary).toMatchObject({calls:3,totalTokens:900})
+  expect(overview.activity).toEqual({totalUsers:2,activeUsers:1})
+  expect(overview.rankings).toMatchObject([{userId:memberId,departmentName:'产品部',calls:2,totalTokens:400}])
+  expect(overview.departments).toMatchObject([{name:'研发部',activeUsers:1,totalTokens:400}])
+  expect(overview).not.toHaveProperty('items')
+  expect(detail).not.toHaveProperty('activity')
+  const extended = (await app.inject({url:'/api/v1/usage?from=1000&to=1501&view=workspace',headers:headers()})).json().data
+  expect(extended.activity.activeUsers).toBe(2)
+  expect(extended.rankings).toHaveLength(1)
+  expect(extended.departments[0].activeUsers).toBe(2)
+  expect((await app.inject({url:url+'&view=workspace',headers:headers(member)})).statusCode).toBe(403)
+  db.prepare("UPDATE users SET status='disabled' WHERE id=?").run(memberId)
+  expect((await workspace()).activity).toEqual({totalUsers:1,activeUsers:0})
+ })
+ it('limits both workspace rankings to ten without truncating totals or the detailed rankings', async () => {
+  for (let i=1; i<=11; i++) {
+   db.prepare(`INSERT INTO users(id,username,display_name,password_hash,role,status,clearance,token_version,created_at)
+    VALUES(?,?,?,'','member','active',0,1,1)`).run('id'+i,'member'+i,'成员'+i)
+   db.prepare(`INSERT INTO model_calls(id,user_id,department_id,department_name,source,model,protocol,started_at,outcome,accounting_state,total_tokens)
+    VALUES(?,?,?,?,'desktop_chat','chat','chat',?,'succeeded','complete',?)`).run('c'+i,'id'+i,'d'+i,'部门'+i,Date.now(),i)
+  }
+  const get = async (suffix:string) => (await app.inject({url:'/api/v1/usage'+suffix,headers:headers()})).json().data
+  const workspace = await get('?view=workspace')
+  const usage = await get('')
+  expect(workspace.activity).toEqual({totalUsers:13,activeUsers:11})
+  expect(workspace.summary.totalTokens).toBe(66)
+  for (const key of ['rankings','departments']) {
+   expect(usage[key]).toHaveLength(11)
+   expect(workspace[key]).toEqual(usage[key].slice(0,10))
+   expect(workspace[key][0].totalTokens).toBe(11)
+  }
+ })
  it('binds actual connection results to the saved revision and invalidates the badge on configuration changes',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:'OK'}}],usage:{prompt_tokens:3,completion_tokens:1,total_tokens:4}}),{headers:{'content-type':'application/json'}})))
   const test=await app.inject({method:'POST',url:'/api/v1/admin/model-config/test',headers:headers()})

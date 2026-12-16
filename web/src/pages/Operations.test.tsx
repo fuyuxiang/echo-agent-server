@@ -6,7 +6,7 @@ import Workspace from './Workspace'
 import Jobs from './Jobs'
 import * as ops from '../api/operations'
 import { clearAuth, saveAuth } from '../store/auth'
-vi.mock('../api/operations',()=>({getKeys:vi.fn(),createKey:vi.fn(),getWorkspace:vi.fn(),getUsage:vi.fn(),getJobs:vi.fn(),retryJob:vi.fn()}))
+vi.mock('../api/operations',()=>({getKeys:vi.fn(),createKey:vi.fn(),getUsage:vi.fn(),getJobs:vi.fn(),retryJob:vi.fn()}))
 vi.mock('../api',()=>({listUsers:vi.fn(async()=>[]),listGroups:vi.fn(async()=>[])}))
 beforeEach(()=>{
  vi.resetAllMocks();clearAuth();saveAuth({accessToken:'test',refreshToken:'test',user:{id:'u',username:'admin',displayName:'管理员',role:'admin',clearance:0,groups:[],scopes:[]}})
@@ -48,50 +48,60 @@ describe('new administration workflows',()=>{
   fireEvent.click(screen.getByRole('button',{name:'重试任务'}))
   await waitFor(()=>expect(ops.retryJob).toHaveBeenCalledWith('job'))
  })
- const workspace = {
-  documents: { ready: 0 }, memories: { total: 0, expired: 0 }, recent: [],
-  operations: { activeUsers: 2, isolated: 0, failedJobs: 0, unsettledCalls: 0, safetyPending: 6, safetyFailed: 0, openMaintenance: 4 },
+ const workspace:ops.WorkspaceUsage = {
+  summary:{totalTokens:1234,calls:5}, coverage:{known:4}, activity:{activeUsers:2,totalUsers:8},
+  rankings:[{userId:'u',username:'member',displayName:'成员',departmentName:'产品部',userDeleted:0,totalTokens:900,calls:3}],
+  departments:[{departmentId:'dev',name:'研发部',totalTokens:1234,activeUsers:2}],
+  trend:[{day:'2026-11-30',calls:5,knownCalls:4,totalTokens:1234}],updatedAt:Date.now(),
  }
- const quality = { windowDays: 30, total: 0, answered: 0, feedback: 0, negative: 0, cited: { answers: 0, documents: 0 } }
- it('shows knowledge use, coverage and daily counts with feedback as the negative rate denominator', async () => {
-  vi.mocked(ops.getWorkspace).mockResolvedValue({ ...workspace, quality: {
-   ...quality, total: 40, answered: 35, feedback: 10, negative: 1, cited: { answers: 26, documents: 7 },
-   trend: Array.from({ length: 30 }, (_, i) => ({
-    day: `2026-11-${String(i + 1).padStart(2, '0')}`, total: i < 20 ? 2 : 0, answered: i < 15 ? 2 : i < 20 ? 1 : 0,
-   })),
-  } })
+ it('shows only organization usage, the shared trend and the two rankings on the workspace', async () => {
+  vi.mocked(ops.getUsage).mockResolvedValue(workspace)
   render(<MemoryRouter><Workspace/></MemoryRouter>)
-  expect(await screen.findByRole('region', { name: '知识问答' })).toBeVisible()
-  expect(screen.getByText('87.5%')).toBeVisible()
-  expect(screen.getByText('5 次未解答')).toBeVisible()
-  expect(screen.getByText('涉及 26 次问答')).toBeVisible()
-  expect(screen.getByText('10.0%')).toBeVisible()
-  expect(screen.getByText('10 条反馈 · 覆盖 25.0%')).toBeVisible()
-  const day = screen.getByLabelText('2026-11-16 提问 2 次，已解答 1 次，未解答 1 次')
-  fireEvent.keyDown(day, { key: 'ArrowLeft' })
-  expect(screen.getByLabelText('2026-11-15 提问 2 次，已解答 2 次，未解答 0 次')).toHaveFocus()
-  expect(screen.queryByText('知识维护事项')).not.toBeInTheDocument()
-  expect(document.querySelector('a[href^="/quality"]')).toBeNull()
+  expect(await screen.findByText('用户使用率')).toBeVisible()
+  expect(screen.getByText('25.0%')).toBeVisible()
+  expect(screen.getByText('模型调用次数')).toBeVisible()
+  expect(screen.getByText('活跃用户数')).toBeVisible()
+  expect(screen.getByRole('img',{name:/每日 Token 用量/})).toBeVisible()
+  expect(screen.getByRole('link',{name:'成员'})).toHaveAttribute('href','/users/u')
+  expect(screen.getByText('产品部')).toBeVisible()
+  expect(screen.getByText('研发部')).toBeVisible()
+  expect(screen.getByRole('cell',{name:'617'})).toBeVisible()
+  expect(screen.queryByText(/需要处理|模型与设备|共享知识|最近更新的共享文档|知识问答/)).not.toBeInTheDocument()
  })
- it('does not interpret absent feedback as a zero negative rate', async () => {
-  vi.mocked(ops.getWorkspace).mockResolvedValue({ ...workspace, quality: { ...quality, total: 3, answered: 2 } })
+ it('keeps the selected period when opening the full rankings and starts the month at Beijing midnight', async () => {
+  const now=Date.parse('2026-11-30T16:15:00Z')
+  const clock=vi.spyOn(Date,'now').mockReturnValue(now)
+  try {
+   vi.mocked(ops.getUsage).mockResolvedValue(workspace)
+   const page=render(<MemoryRouter><Workspace/></MemoryRouter>)
+   await screen.findByText('用户使用率')
+   expect(ops.getUsage).toHaveBeenCalledWith({view:'workspace',from:now-30*86400000})
+   fireEvent.click(screen.getByText('近 7 天'))
+   await waitFor(()=>expect(ops.getUsage).toHaveBeenLastCalledWith({view:'workspace',from:now-7*86400000}))
+   fireEvent.click(screen.getByText('本月'))
+   const links=await screen.findAllByRole('link',{name:/查看全部/})
+   const from=Date.parse('2026-12-01T00:00:00+08:00')
+   expect(ops.getUsage).toHaveBeenLastCalledWith({view:'workspace',from})
+   expect(links[0]).toHaveAttribute('href','/usage?tab=ranking&period=month')
+   expect(links[1]).toHaveAttribute('href','/usage?tab=departments&period=month')
+   page.unmount()
+   vi.mocked(ops.getUsage).mockResolvedValue({...workspace,costs:[],sources:[],items:[]})
+   render(<MemoryRouter initialEntries={['/usage?tab=departments&period=month']}><Usage/></MemoryRouter>)
+   expect(await screen.findByRole('tab',{name:'部门与场景',selected:true})).toBeVisible()
+   expect(ops.getUsage).toHaveBeenLastCalledWith(expect.objectContaining({from}))
+  } finally { clock.mockRestore() }
+ })
+ it('does not present unknown usage as zero or show data from a different period on failure', async () => {
+  vi.mocked(ops.getUsage).mockResolvedValueOnce({...workspace,summary:{calls:1,totalTokens:0},coverage:{known:0},
+   rankings:[],departments:[],trend:[{day:'2026-11-30',totalTokens:0,calls:1,knownCalls:0}],
+  }).mockRejectedValueOnce(new Error('暂时离线')).mockResolvedValueOnce({...workspace,trend:[]})
   render(<MemoryRouter><Workspace/></MemoryRouter>)
-  expect(await screen.findByText('暂无反馈')).toBeVisible()
-  expect(screen.getByText('样本较少，仅供参考')).toBeVisible()
+  expect(await screen.findByText(/当前调用的用量尚待核对/)).toBeVisible()
   expect(screen.getByText('—')).toBeVisible()
-  expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
- })
- it('shows automatic safety work without a human approval task',async()=>{
-  vi.mocked(ops.getWorkspace).mockResolvedValue({ ...workspace, quality })
-  render(<MemoryRouter><Workspace/></MemoryRouter>)
-  expect((await screen.findAllByText('6')).length).toBeGreaterThan(0)
-  expect(screen.getByText('暂无问答记录')).toBeVisible()
-  expect(screen.queryByRole('region', { name: '知识问答' })).not.toBeInTheDocument()
-  expect(screen.queryByText('知识维护事项')).not.toBeInTheDocument()
-  expect(screen.queryByText('待办审核')).not.toBeInTheDocument()
-  expect(screen.queryByText('我的提交')).not.toBeInTheDocument()
-  expect(screen.queryByText('通知中心')).not.toBeInTheDocument()
-  expect(screen.getByText('当前没有需要人工处理的事项')).toBeInTheDocument()
-  expect(screen.queryByText('文档处理失败')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByText('近 7 天'))
+  expect(await screen.findByText('工作台加载失败')).toBeVisible()
+  expect(screen.queryByText('25.0%')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button',{name:/重\s*试/}))
+  expect(await screen.findByText('当前时间范围内暂无调用记录')).toBeVisible()
  })
 })

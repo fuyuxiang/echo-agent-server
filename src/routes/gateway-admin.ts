@@ -77,7 +77,7 @@ export function registerGatewayAdminRoutes(app: FastifyInstance): void {
         app.audit(req, 'user_change', id, { apiKeyRevoked: true });
         return reply.send(ok({ revoked: true }));
     });
-    const querySchema = z.object({ from: z.coerce.number().int().min(0).optional(), to: z.coerce.number().int().min(0).optional(), userId: z.string().optional(), departmentId: z.string().optional(), source: z.string().max(80).optional(), state: z.enum(['pending', 'complete', 'partial', 'unknown','unsettled']).optional(), model: z.string().max(200).optional(), page: z.coerce.number().int().min(1).default(1), size: z.coerce.number().int().min(1).max(100).default(25) });
+    const querySchema = z.object({ view: z.literal('workspace').optional(), from: z.coerce.number().int().min(0).optional(), to: z.coerce.number().int().min(0).optional(), userId: z.string().optional(), departmentId: z.string().optional(), source: z.string().max(80).optional(), state: z.enum(['pending', 'complete', 'partial', 'unknown','unsettled']).optional(), model: z.string().max(200).optional(), page: z.coerce.number().int().min(1).default(1), size: z.coerce.number().int().min(1).max(100).default(25) });
     function filters(req: any): any {
         const q = querySchema.parse(req.query ?? {});
         const c = req.claims;
@@ -107,16 +107,46 @@ export function registerGatewayAdminRoutes(app: FastifyInstance): void {
             return reply.code(400).send(fail(4001, '筛选参数错误'));
         }
         const { where, args, q } = f;
+        const workspace = q.view === 'workspace';
+        if (workspace && (req as AuthedRequest).claims.role !== 'admin')
+            return reply.code(403).send(fail(4031, '仅管理员可查看组织用量'));
         const summary = db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,COALESCE(SUM(cached_tokens),0) AS cachedTokens,SUM(CASE WHEN accounting_state!='complete' THEN 1 ELSE 0 END) AS unsettled,SUM(CASE WHEN outcome IN ('failed','interrupted') THEN 1 ELSE 0 END) AS failed FROM model_calls c WHERE ${where}`).get(...args);
-        const costs = db.prepare(`SELECT currency,SUM(estimated_cost) AS estimatedCost,COUNT(*) AS pricedCalls FROM model_calls c WHERE ${where} AND estimated_cost IS NOT NULL GROUP BY currency`).all(...args);
-        const rankings = db.prepare(`SELECT c.user_id AS userId,MAX(c.user_name) AS username,u.display_name AS displayName,u.deleted_at IS NOT NULL AS userDeleted,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens,COALESCE(SUM(input_tokens),0) AS inputTokens,COALESCE(SUM(output_tokens),0) AS outputTokens,SUM(CASE WHEN accounting_state!='complete' THEN 1 ELSE 0 END) AS unsettled FROM model_calls c LEFT JOIN users u ON u.id=c.user_id WHERE ${where} GROUP BY c.user_id HAVING SUM(c.total_tokens)>0 ORDER BY totalTokens DESC,calls DESC LIMIT 100`).all(...args);
-        const departments = db.prepare(`SELECT COALESCE(c.department_name,'未分配') AS name,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY c.department_id,c.department_name ORDER BY totalTokens DESC`).all(...args);
-        const sources = db.prepare(`SELECT source,model,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY source,model ORDER BY totalTokens DESC`).all(...args);
-        const trend = db.prepare(`SELECT strftime('%Y-%m-%d',started_at/1000,'unixepoch','+8 hours') AS day,COUNT(*) AS calls,COALESCE(SUM(total_tokens IS NOT NULL),0) AS knownCalls,COALESCE(SUM(accounting_state IN ('unknown','partial')),0) AS unsettled,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY day ORDER BY day`).all(...args);
-        const items = db.prepare(`SELECT ${selectCall} FROM model_calls c LEFT JOIN users u ON u.id=c.user_id WHERE ${where} ORDER BY c.started_at DESC,c.id LIMIT ? OFFSET ?`).all(...args, q.size, (q.page - 1) * q.size);
         const coverage=db.prepare(`SELECT COUNT(*) AS total,COALESCE(SUM(accounting_state='complete'),0) AS complete,COALESCE(SUM(total_tokens IS NOT NULL),0) AS known FROM model_calls c WHERE ${where}`).get(...args);
+        const rankings = db.prepare(`
+            SELECT c.user_id AS userId, MAX(c.user_name) AS username, u.display_name AS displayName,
+                   u.deleted_at IS NOT NULL AS userDeleted, (SELECT name FROM groups WHERE id=u.department_id) AS departmentName,
+                   COUNT(*) AS calls, COALESCE(SUM(total_tokens),0) AS totalTokens,
+                   COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens,
+                   SUM(CASE WHEN accounting_state!='complete' THEN 1 ELSE 0 END) AS unsettled
+            FROM model_calls c LEFT JOIN users u ON u.id=c.user_id
+            WHERE ${where} ${workspace ? 'AND c.user_id IS NOT NULL' : ''}
+            GROUP BY c.user_id HAVING SUM(c.total_tokens)>0
+            ORDER BY totalTokens DESC, calls DESC, c.user_id LIMIT ?
+        `).all(...args, workspace ? 10 : 100);
+        const departments = db.prepare(`
+            SELECT c.department_id AS departmentId, COALESCE(c.department_name,'未分配') AS name,
+                   COUNT(*) AS calls, COUNT(DISTINCT c.user_id) AS activeUsers, COALESCE(SUM(total_tokens),0) AS totalTokens
+            FROM model_calls c WHERE ${where}
+            GROUP BY c.department_id,c.department_name
+            ${workspace ? 'HAVING c.department_id IS NOT NULL AND SUM(total_tokens)>0' : ''}
+            ORDER BY totalTokens DESC, c.department_id, c.department_name LIMIT ?
+        `).all(...args, workspace ? 10 : -1);
+        const trend = db.prepare(`SELECT strftime('%Y-%m-%d',started_at/1000,'unixepoch','+8 hours') AS day,COUNT(*) AS calls,COALESCE(SUM(total_tokens IS NOT NULL),0) AS knownCalls,COALESCE(SUM(accounting_state IN ('unknown','partial')),0) AS unsettled,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY day ORDER BY day`).all(...args);
+        const overview = { summary, coverage, rankings, departments, trend, from: f.from, to: f.to, updatedAt: Date.now() };
+        if (workspace) {
+            const activity = db.prepare(`
+                SELECT COUNT(*) AS totalUsers, COUNT(*) FILTER (WHERE EXISTS (
+                    SELECT 1 FROM model_calls c WHERE c.user_id=u.id AND ${where}
+                )) AS activeUsers
+                FROM users u WHERE u.status='active' AND u.deleted_at IS NULL
+            `).get(...args);
+            return reply.send(ok({ ...overview, activity }));
+        }
+        const costs = db.prepare(`SELECT currency,SUM(estimated_cost) AS estimatedCost,COUNT(*) AS pricedCalls FROM model_calls c WHERE ${where} AND estimated_cost IS NOT NULL GROUP BY currency`).all(...args);
+        const sources = db.prepare(`SELECT source,model,COUNT(*) AS calls,COALESCE(SUM(total_tokens),0) AS totalTokens FROM model_calls c WHERE ${where} GROUP BY source,model ORDER BY totalTokens DESC`).all(...args);
+        const items = db.prepare(`SELECT ${selectCall} FROM model_calls c LEFT JOIN users u ON u.id=c.user_id WHERE ${where} ORDER BY c.started_at DESC,c.id LIMIT ? OFFSET ?`).all(...args, q.size, (q.page - 1) * q.size);
         const collectionStartedAt=Number((db.prepare("SELECT value FROM product_metadata WHERE key='usage_collection_started_at'").get() as any).value);
-        return reply.send(ok({ coverage,collectionStartedAt,summary, costs, rankings, departments, sources, trend, items, page: q.page, size: q.size, from: f.from, to: f.to, updatedAt: Date.now() }));
+        return reply.send(ok({ ...overview, collectionStartedAt, costs, sources, items, page: q.page, size: q.size }));
     });
     app.get('/api/v1/usage/export', { preHandler: app.authenticate }, async (req, reply) => {
         let f: any;
