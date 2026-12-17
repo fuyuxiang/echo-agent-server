@@ -41,6 +41,20 @@ export const createUser = (body: {
   groupIds?: string[]
 }): Promise<User> => client.post('/api/v1/admin/users', body)
 
+export interface MemberImportResult {
+  rows: number
+  createdMembers: number
+  updatedMembers: number
+  unchangedMembers: number
+  createdGroups: number
+}
+
+export const importMembers = (file: File): Promise<MemberImportResult> => {
+  const form = new FormData()
+  form.append('file', file)
+  return client.post('/api/v1/admin/users/import', form)
+}
+
 export const updateUser = (
   id: string,
   body: {

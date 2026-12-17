@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { ok, fail } from '../reply.js'
@@ -14,8 +13,10 @@ import {
   getUserGroups,
   findById
 } from '../dao/users.js'
+import { createGroup } from '../dao/groups.js'
 import { queryAuditLogs } from '../audit.js'
 import { canPublishDocument, loadAccessContext } from '../auth/scopes.js'
+import { importMembers, MEMBER_IMPORT_BYTES, MemberImportError } from '../operations/member-import.js'
 
 const CreateUserSchema = z.object({
   username: z.string().min(2).max(64),
@@ -78,6 +79,32 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       }
     }
   )
+
+  app.post('/api/v1/admin/users/import', { preHandler: [app.authenticate, requireAdmin] }, async (req, reply) => {
+    if (!req.isMultipart()) return reply.code(400).send(fail(4001, '请上传 .xlsx 成员表'))
+    const fileSize = Math.min(app.deps.cfg.maxUploadBytes, MEMBER_IMPORT_BYTES)
+
+    try {
+      const file = await req.file({ limits: { fileSize } })
+      if (!file) return reply.code(400).send(fail(4001, '请选择 Excel 文件'))
+      const bytes = await file.toBuffer()
+      if (file.file.truncated) return reply.code(413).send(fail(4131, '成员表超过上传大小上限'))
+      if (!/\.xlsx$/i.test(file.filename)) return reply.code(415).send(fail(4151, '请上传 .xlsx 格式的成员表'))
+
+      const result = await importMembers(db, bytes, (req as AuthedRequest).claims.sub)
+      app.audit(req, 'user_change', undefined, { memberImport: result })
+      return reply.send(ok(result))
+    } catch (error) {
+      if (error instanceof app.multipartErrors.RequestFileTooLargeError) {
+        return reply.code(413).send(fail(4131, '成员表超过上传大小上限'))
+      }
+      if (error instanceof MemberImportError) {
+        const code = error.status === 409 ? 4091 : error.status === 403 ? 4031 : 4001
+        return reply.code(error.status).send(fail(code, error.message))
+      }
+      throw error
+    }
+  })
 
   app.patch(
     '/api/v1/admin/users/:id',
@@ -206,30 +233,17 @@ export function registerAdminRoutes(app: FastifyInstance): void {
       }
       const { name, parentId, description } = parsed.data
       if(parentId&&!db.prepare('SELECT 1 FROM groups WHERE id=?').get(parentId))return reply.code(400).send(fail(4001,'上级分组不存在'))
-      const id = randomUUID()
-      const scopeId = randomUUID()
 
       try {
-        db.transaction(() => {
-          db.prepare(
-            'INSERT INTO groups (id, name, parent_id, description, created_at) VALUES (?,?,?,?,?)'
-          ).run(id, name, parentId ?? null, description ?? null, Date.now())
-          db.prepare('INSERT INTO scopes (id, kind, group_id, name) VALUES (?,?,?,?)').run(
-            scopeId,
-            'team',
-            id,
-            name
-          )
-        })()
+        const group = createGroup(db, { name, parentId, description })
+        app.audit(req, 'user_change', group.id, { groupCreated: name })
+        return reply.send(ok(group))
       } catch (e) {
         if (String(e).includes('UNIQUE')) {
           return reply.code(409).send(fail(4092, '分组名已存在'))
         }
         throw e
       }
-
-      app.audit(req, 'user_change', id, { groupCreated: name })
-      return reply.send(ok({ id, name, parentId: parentId ?? null, scopeId }))
     }
   )
 

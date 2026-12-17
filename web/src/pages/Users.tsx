@@ -4,8 +4,9 @@ import {
   Table, Button, Modal, Form, Input, Select, Tag, Space, Switch, message,
   Popconfirm, Tooltip,
 } from 'antd'
-import { PlusOutlined, KeyOutlined, DisconnectOutlined } from '@ant-design/icons'
+import { PlusOutlined, KeyOutlined, DisconnectOutlined, UploadOutlined } from '@ant-design/icons'
 import DataPanel from '../components/DataPanel'
+import MemberImportModal from '../components/MemberImportModal'
 import { RefreshButton, RemoteError } from '../components/PageFeedback'
 import { useRemote } from '../hooks/useRemote'
 import * as api from '../api'
@@ -36,6 +37,7 @@ export default function Users() {
   const [groups, setGroups] = useState<Group[]>([])
   const [loading, setLoading] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [editing, setEditing] = useState<User | null>(null)
   const me = getUser()
 
@@ -160,11 +162,15 @@ export default function Users() {
         <Select allowClear placeholder="全部状态" style={{width:130}} value={status} onChange={setStatus} options={[{value:'active',label:'启用'},{value:'disabled',label:'禁用'}]}/>
         <RefreshButton reload={() => void load()} loading={loading} />
       </Space>
-      <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建成员</Button>
+      <Space wrap>
+        <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入成员</Button>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建成员</Button>
+      </Space>
       </div>}>
       <Table locale={{ emptyText: error ? '列表加载失败' : '暂无符合条件的成员' }} scroll={{ x: 960 }} rowKey="id" loading={loading} columns={columns} dataSource={users.filter(u=>(!keyword||`${u.displayName} ${u.username}`.toLowerCase().includes(keyword.toLowerCase()))&&(!status||u.status===status)&&(!department||u.departmentId===department))} pagination={{pageSize:20,showTotal:n=>`共 ${n} 位成员`}} />
 
       </DataPanel>
+      {importOpen && <MemberImportModal onClose={() => setImportOpen(false)} onImported={() => void load()} />}
       <CreateModal
         open={createOpen}
         groups={groups}

@@ -55,9 +55,12 @@ export interface CreateUserInput {
 }
 
 export async function createUser(db: DB, input: CreateUserInput): Promise<UserRow> {
+  return createUserWithPasswordHash(db, input, await hashPassword(input.password))
+}
+
+export function createUserWithPasswordHash(db: DB, input: Omit<CreateUserInput, 'password'>, hash: string): UserRow {
   const id = randomUUID()
   const now = Date.now()
-  const hash = await hashPassword(input.password)
 
   return db.transaction(() => {
     const user = db.prepare(

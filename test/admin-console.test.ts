@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { FastifyInstance } from 'fastify'
+import ExcelJS from 'exceljs'
 import { buildApp } from '../src/app.js'
 import { openDb, type DB } from '../src/db/index.js'
-import { createUser } from '../src/dao/users.js'
+import { createUser, findByUsername, getUserGroups } from '../src/dao/users.js'
 import { testConfig } from '../src/config.js'
 import { ensureOrgScope } from '../src/server.js'
 import { authenticateKey } from '../src/gateway/keys.js'
@@ -21,6 +22,88 @@ beforeEach(async () => {
   app = buildApp({ db, cfg: testConfig(), serveWeb: false })
 })
 afterEach(async () => { await app.close(); db.close() })
+
+describe('从 Excel 导入成员', () => {
+  const header = ['部门', '姓名', '姓名全拼']
+  async function upload(token: string, sheets: string[][][]) {
+    const workbook = new ExcelJS.Workbook()
+    sheets.forEach((rows, index) => workbook.addWorksheet(`成员 ${index + 1}`).addRows(rows))
+    const boundary = 'echo-member-import'
+    const payload = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="members.xlsx"\r\n\r\n`),
+      Buffer.from(await workbook.xlsx.writeBuffer()),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ])
+    return app.inject({ method: 'POST', url: '/api/v1/admin/users/import', payload,
+      headers: { ...bearer(token), 'content-type': `multipart/form-data; boundary=${boundary}` } })
+  }
+
+  it('按顺序设置主归属，累加知识权限，并只为新账号设置初始密码', async () => {
+    const { accessToken } = (await login('admin', true)).json().data
+    const existingGroup = (await app.inject({ method: 'POST', url: '/api/v1/admin/groups',
+      headers: bearer(accessToken), payload: { name: '原部门' } })).json().data
+    const existing = await createUser(db, { username: 'lisi', displayName: '李四', password,
+      departmentId: existingGroup.id, groupIds: [existingGroup.id] })
+    const unassigned = await createUser(db, { username: 'wangwu', displayName: '王五', password })
+    const rows = [
+      [header, ['研发', '张三', 'zhangsan'], ['产品', '李四', 'lisi'], ['研发', '张三', 'zhangsan']],
+      [['产品', '张三', 'ZHANGSAN'], ['产品', '王五', 'wangwu']],
+    ]
+    const first = await upload(accessToken, rows)
+    expect(first.json().data).toEqual({ rows: 5, createdMembers: 1, updatedMembers: 2, unchangedMembers: 0, createdGroups: 2 })
+    const zhang = findByUsername(db, 'zhangsan')!
+    const groups = (await app.inject({ url: '/api/v1/admin/groups', headers: bearer(accessToken) })).json().data as Array<{
+      id: string; name: string; scopeId: string;
+    }>
+    expect(zhang.departmentId).toBe(groups.find(group => group.name === '研发')?.id)
+    expect(findByUsername(db, 'lisi')?.departmentId).toBe(existingGroup.id)
+    expect(findByUsername(db, 'wangwu')).toMatchObject({ id: unassigned.id, departmentId: groups.find(group => group.name === '产品')?.id })
+    expect(getUserGroups(db, existing.id).map(group => group.name)).toEqual(['产品', '原部门'])
+    const zhangLogin = await app.inject({ method: 'POST', url: '/api/v1/auth/login',
+      payload: { username: 'zhangsan', password: 'zhangsan@Bonc' } })
+    expect(zhangLogin.statusCode).toBe(200)
+    expect(zhangLogin.json().data.user).toMatchObject({ displayName: '张三', role: 'member', clearance: 0,
+      scopes: expect.arrayContaining(groups.filter(group => group.name !== '原部门').map(group => group.scopeId)) })
+    expect((await login('lisi')).statusCode).toBe(200)
+
+    const second = await upload(accessToken, [[['财务', '张三', 'zhangsan'], ['产品', '张三', 'zhangsan']]])
+    expect(second.json().data).toEqual({ rows: 2, createdMembers: 0, updatedMembers: 1, unchangedMembers: 0, createdGroups: 1 })
+    expect(findByUsername(db, 'zhangsan')).toMatchObject({ id: zhang.id, departmentId: zhang.departmentId, passwordHash: zhang.passwordHash })
+    expect(getUserGroups(db, zhang.id).map(group => group.name)).toEqual(['产品', '研发', '财务'])
+    expect((await upload(accessToken, rows)).json().data).toMatchObject({ unchangedMembers: 3, createdMembers: 0, updatedMembers: 0 })
+  })
+
+  it('禁止普通成员导入，指出格式和重名冲突的行，并整批保留原状', async () => {
+    const { accessToken } = (await login('admin', true)).json().data
+    const member = (await login('member')).json().data
+    const valid = ['研发', '张三', 'zhangsan']
+    expect((await upload(member.accessToken, [[header, valid]])).statusCode).toBe(403)
+    const malformed = await upload(accessToken, [[header, valid, ['销售', '李四']]])
+    expect(malformed.statusCode).toBe(400)
+    expect(malformed.json().msg).toContain('第 3 行')
+    const duplicate = await upload(accessToken, [[valid], [['销售', '章三', 'zhangsan']]])
+    expect(duplicate.statusCode).toBe(409)
+    expect(duplicate.json().msg).toContain('「成员 2」第 1 行')
+    const collision = await upload(accessToken, [[valid, ['销售', '其他人', 'member']]])
+    expect(collision.statusCode).toBe(409)
+    expect(collision.json().msg).toContain('现有账号')
+    expect(db.prepare('SELECT name FROM groups').all()).toEqual([])
+    expect(findByUsername(db, 'zhangsan')).toBeUndefined()
+  })
+
+  it('并发导入同一账号时保留首次写入的部门并合并权限', async () => {
+    const { accessToken } = (await login('admin', true)).json().data
+    const results = await Promise.all(['研发', '财务'].map(dept => upload(accessToken, [[[dept, '赵六', 'zhaoliu']]])))
+    expect(results.map(response => response.statusCode)).toEqual([200, 200])
+    const created = results.findIndex(response => response.json().data.createdMembers === 1)
+    expect(created).toBeGreaterThanOrEqual(0)
+    expect(results[1 - created].json().data.updatedMembers).toBe(1)
+    const zhao = findByUsername(db, 'zhaoliu')!
+    const groups = getUserGroups(db, zhao.id)
+    expect(groups.map(group => group.name)).toEqual(['研发', '财务'])
+    expect(zhao.departmentId).toBe(groups[created].id)
+  })
+})
 
 describe('删除组织成员', () => {
   it('仅允许管理员删除其他成员，项目负责人需要选择接手人，已删除的项目不参与交接', async () => {

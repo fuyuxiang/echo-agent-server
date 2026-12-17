@@ -13,7 +13,7 @@ import * as ops from '../api/operations'
 import client from '../api/client'
 import { saveAuth } from '../store/auth'
 
-vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),previewUserDeletion:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn()}))
+vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),previewUserDeletion:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn(),importMembers:vi.fn()}))
 vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getUsage:vi.fn()}))
 vi.mock('../api/client',()=>({default:{get:vi.fn(),post:vi.fn()}}))
 const renderPage=(element:React.ReactNode,path='/')=>render(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>)
@@ -29,6 +29,22 @@ describe('complete administration journeys',()=>{
  const common = { email:null, clearance:0, tokenVersion:1, createdAt:1, lastSeenAt:null }
  const admin = { ...common, id:'admin', username:'admin', displayName:'管理员', role:'admin', status:'active' } as const
  const member = { ...common, id:'alice-id', username:'alice', displayName:'小林', role:'member', status:'disabled' } as const
+ it('uploads the selected member workbook and refreshes the member list', async () => {
+  vi.mocked(api.listUsers).mockResolvedValueOnce([admin]).mockResolvedValue([admin, member])
+  vi.mocked(api.importMembers).mockResolvedValue({ rows: 2, createdMembers: 1, updatedMembers: 0, unchangedMembers: 0, createdGroups: 2 })
+  renderPage(<Users/>, '/users')
+  await screen.findByText('admin')
+  fireEvent.click(screen.getByText('导入成员'))
+  const submit = screen.getByText('开始导入').closest('button')!
+  expect(submit).toBeDisabled()
+  const file = new File(['Excel data'], 'members.xlsx')
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } })
+  expect(submit).toBeEnabled()
+  fireEvent.click(submit)
+  expect(await screen.findByText('导入完成')).toBeInTheDocument()
+  expect(api.importMembers).toHaveBeenCalledWith(file)
+  expect(await screen.findByText('小林')).toBeInTheDocument()
+ }, 20000)
  const confirmDeletion = async () => {
   const button = screen.getByRole('button',{name:'确认删除'})
   await waitFor(()=>expect(button).toBeEnabled())
