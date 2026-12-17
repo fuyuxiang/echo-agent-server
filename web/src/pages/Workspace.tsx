@@ -51,7 +51,7 @@ export default function Workspace() {
               ['活跃用户数', data.activity.activeUsers],
               ['用户使用率', fmtPercent(data.activity.totalUsers ? data.activity.activeUsers / data.activity.totalUsers : null)],
             ]} />
-            <UsageTrend items={data.trend} />
+            <UsageTrend items={data.trend} showDailyData={false} />
             <div className="echo-workbench-grid">
               <Card className="echo-workbench-card" title="用户 Token 使用排名 TOP 10" extra={viewAll('ranking')}>
                 <Table

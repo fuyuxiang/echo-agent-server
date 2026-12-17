@@ -5,7 +5,7 @@ import type { UsageDay } from '../api/operations'
 const known = (row: UsageDay) => row.knownCalls !== 0 || row.calls === 0
 const number = (n: number) => n.toLocaleString('zh-CN')
 
-export default function UsageTrend({ items }: { items: UsageDay[] }) {
+export default function UsageTrend({ items, showDailyData = true }: { items: UsageDay[]; showDailyData?: boolean }) {
   const id = useId()
   const chart = useRef<SVGSVGElement>(null)
   const [width, setWidth] = useState(800)
@@ -51,7 +51,10 @@ export default function UsageTrend({ items }: { items: UsageDay[] }) {
   return (
     <Card title="Token 使用趋势" extra={<span className="echo-muted">单日峰值 {number(peak)} Token</span>}>
       <svg ref={chart} className="echo-line-chart" viewBox={`0 0 ${width} 180`} role="img" aria-labelledby={id}>
-        <title id={id}>从 {rows[0].day} 到 {rows[rows.length - 1].day} 的每日 Token 用量，详细数值可展开数据表</title>
+        <title id={id}>
+          从 {rows[0].day} 到 {rows[rows.length - 1].day} 的每日 Token 用量
+          {showDailyData && '，详细数值可展开数据表'}
+        </title>
         {[...new Set([0, Math.round(peak / 2), peak])].map(v => (
           <g key={v}>
             <line x1={left} x2={right} y1={y(v)} y2={y(v)} stroke="var(--echo-border)" />
@@ -72,14 +75,14 @@ export default function UsageTrend({ items }: { items: UsageDay[] }) {
           return <text key={i} x={x(i)} y="170" textAnchor={anchor}>{rows[i].day}</text>
         })}
       </svg>
-      <Collapse size="small" items={[{
+      {showDailyData && <Collapse size="small" items={[{
         key: 'data', label: '查看每日数据',
         children: <Table rowKey="day" dataSource={rows} pagination={{ pageSize: 15 }} columns={[
           { title: '日期', dataIndex: 'day' },
           { title: '实际 Token', dataIndex: 'totalTokens', render: (n, row) => known(row) ? number(n) : '待核对' },
           { title: '调用次数', dataIndex: 'calls' },
         ]} />,
-      }]} />
+      }]} />}
     </Card>
   )
 }
