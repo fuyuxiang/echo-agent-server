@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { getUsage, type WorkspaceUsage } from '../api/operations'
 import { LoadingState, RefreshButton, RemoteError } from '../components/PageFeedback'
 import PageHeader from '../components/PageHeader'
-import { UsageMetrics, UsageUser } from '../components/UsageSummary'
+import { renderTokenCount, UsageMetrics, UsageUser } from '../components/UsageSummary'
 import UsageTrend from '../components/UsageTrend'
 import { useRemote } from '../hooks/useRemote'
 import { fmtPercent, fmtTime } from '../utils/format'
@@ -12,7 +12,7 @@ import { actualTokens, usageFrom, workspacePeriod, workspacePeriods } from '../u
 
 const number = (value: number) => value.toLocaleString('zh-CN')
 const rank = { title: '排名', width: 52, render: (_: unknown, __: unknown, index: number) => index + 1 }
-const tokens = { title: 'Token 消耗', dataIndex: 'totalTokens', align: 'right' as const, render: number }
+const tokens = { title: 'Token 消耗', dataIndex: 'totalTokens', align: 'right' as const, render: renderTokenCount }
 
 export default function Workspace() {
   const [search, setSearch] = useSearchParams()
@@ -46,7 +46,7 @@ export default function Workspace() {
         {data && (
           <>
             <UsageMetrics items={[
-              ['Token 消耗', actualTokens(data)],
+              ['Token 消耗', renderTokenCount(actualTokens(data))],
               ['模型调用次数', data.summary.calls],
               ['活跃用户数', data.activity.activeUsers],
               ['用户使用率', fmtPercent(data.activity.totalUsers ? data.activity.activeUsers / data.activity.totalUsers : null)],
@@ -75,7 +75,7 @@ export default function Workspace() {
                     { title: '部门', dataIndex: 'name', ellipsis: true },
                     tokens,
                     { title: '活跃人数', dataIndex: 'activeUsers', align: 'right', render: number },
-                    { title: '人均消耗', align: 'right', render: (_, row) => row.activeUsers ? number(Math.round(row.totalTokens / row.activeUsers)) : '—' },
+                    { title: '人均消耗', align: 'right', render: (_, row) => renderTokenCount(row.activeUsers ? Math.round(row.totalTokens / row.activeUsers) : null) },
                   ]}
                 />
               </Card>

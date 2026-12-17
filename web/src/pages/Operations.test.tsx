@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { Credentials, Usage } from './Operations'
 import Workspace from './Workspace'
@@ -30,10 +30,14 @@ describe('new administration workflows',()=>{
   expect(screen.getByLabelText('用途名称')).toBeInTheDocument()
  })
  it('shows actual usage and unresolved accounting separately for the organization',async()=>{
-  vi.mocked(ops.getUsage).mockResolvedValue({summary:{totalTokens:1234,inputTokens:1000,outputTokens:234,calls:2,unsettled:1},costs:[],rankings:[{userId:'u',username:'member',displayName:'成员',totalTokens:1234,inputTokens:1000,outputTokens:234,calls:2,unsettled:1}],departments:[],sources:[],trend:[],items:[],updatedAt:Date.now()})
+  vi.mocked(ops.getUsage).mockResolvedValue({summary:{totalTokens:1234,inputTokens:1000,outputTokens:234,calls:2,unsettled:1},costs:[],rankings:[{userId:'u',username:'member',displayName:'成员',totalTokens:1234,inputTokens:1000,outputTokens:234,calls:2,unsettled:1}],departments:[],sources:[],trend:[],items:[{id:'call',totalTokens:1234,displayName:'成员',model:'Model',source:'desktop_chat',accountingState:'complete',outcome:'succeeded',startedAt:Date.now()}],updatedAt:Date.now()})
   render(<MemoryRouter><Usage/></MemoryRouter>);expect(await screen.findByText('未完整结算')).toBeInTheDocument()
   expect(screen.getByText('全部用户')).toBeInTheDocument()
   expect(screen.getByText('尚无可估算费用',{exact:false})).toBeInTheDocument()
+  expect(screen.getAllByTitle('1,234 Token')).toHaveLength(2)
+  expect(within(screen.getByRole('cell',{name:'1K'})).getByTitle('1,000 Token')).toBeVisible()
+  fireEvent.click(screen.getByRole('tab',{name:'调用明细'}))
+  expect(await screen.findByRole('cell',{name:'1,234'})).toBeVisible()
  })
  it('shows the backend processing stage and failure reason before retry',async()=>{
   vi.mocked(ops.getJobs).mockResolvedValue({total:1,items:[
@@ -61,12 +65,17 @@ describe('new administration workflows',()=>{
   expect(screen.getByText('25.0%')).toBeVisible()
   expect(screen.getByText('模型调用次数')).toBeVisible()
   expect(screen.getByText('活跃用户数')).toBeVisible()
-  expect(screen.getByRole('img',{name:/每日 Token 用量/})).toBeVisible()
+  const chart = screen.getByRole('img',{name:/每日 Token 用量/})
+  expect(chart).toBeVisible()
+  expect(within(chart).getByText('1.8K')).toBeInTheDocument()
+  expect(within(chart).getByText('2026-11-30，1,800 Token，5 次调用')).toBeInTheDocument()
+  expect(screen.getByText(/单日峰值/)).toHaveTextContent('单日峰值 1.8K Token')
   expect(screen.queryByRole('button',{name:/查看每日数据/})).not.toBeInTheDocument()
   expect(screen.getByRole('link',{name:'成员'})).toHaveAttribute('href','/users/u')
   expect(screen.getByText('产品部')).toBeVisible()
   expect(screen.getByText('研发部')).toBeVisible()
-  expect(screen.getByRole('cell',{name:'1,234'})).toBeVisible()
+  expect(within(screen.getByRole('cell',{name:'1.2K'})).getByTitle('1,234 Token')).toBeVisible()
+  expect(screen.getByRole('cell',{name:'900'})).toBeVisible()
   expect(screen.getByRole('cell',{name:'617'})).toBeVisible()
   expect(screen.queryByText(/需要处理|模型与设备|共享知识|最近更新的共享文档|知识问答/)).not.toBeInTheDocument()
  })
@@ -77,6 +86,7 @@ describe('new administration workflows',()=>{
   fireEvent.click(dailyData)
   expect(dailyData).toHaveAttribute('aria-expanded','true')
   expect(await screen.findByRole('cell',{name:'2026-11-30'})).toBeInTheDocument()
+  expect(screen.getByRole('cell',{name:'1,800'})).toBeInTheDocument()
  })
  it('keeps the selected period when opening the full rankings and starts the month at Beijing midnight', async () => {
   const now=Date.parse('2026-11-30T16:15:00Z')

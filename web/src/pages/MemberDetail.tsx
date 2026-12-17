@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Statistic, Steps, Tabs, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Steps, Tabs, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, EditOutlined } from '@ant-design/icons'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import client from '../api/client'
@@ -10,6 +10,7 @@ import { Credentials, Quotas, Usage } from './Operations'
 import PageHeader from '../components/PageHeader'
 import { LoadingState, RefreshButton } from '../components/PageFeedback'
 import DeviceTable from '../components/DeviceTable'
+import { renderTokenCount, UsageStatistic } from '../components/UsageSummary'
 import type { Group } from '../types'
 
 export default function MemberDetail(){
@@ -40,7 +41,12 @@ export default function MemberDetail(){
     </>}
   />
   {error&&<Alert type="error" message="刷新失败，当前显示的是上次加载的数据" action={<Button onClick={()=>void load()}>重试</Button>}/>}
-  <Row gutter={[16,16]} className="echo-metrics">{[['近 30 天实际 Token',data.summary.calls&&data.summary.knownCalls===0?'—':data.summary.totalTokens.toLocaleString('zh-CN')],['成功 / 总调用',`${data.summary.successfulCalls} / ${data.summary.calls}`],['待核对调用',data.summary.unsettled],['设备上报',`${data.coverage.reported} / ${data.coverage.total}`]].map(([title,value])=><Col xs={12} xl={6} key={title}><Card><Statistic title={title} value={value}/></Card></Col>)}</Row>
+  <Row gutter={[16,16]} className="echo-metrics">{[
+   ['近 30 天实际 Token', renderTokenCount(data.summary.calls && data.summary.knownCalls === 0 ? null : data.summary.totalTokens)],
+   ['成功 / 总调用', `${data.summary.successfulCalls} / ${data.summary.calls}`],
+   ['待核对调用', data.summary.unsettled],
+   ['设备上报', `${data.coverage.reported} / ${data.coverage.total}`],
+  ].map(([label,value])=><Col xs={12} xl={6} key={label}><Card><UsageStatistic label={label} value={value}/></Card></Col>)}</Row>
   {(search.get('welcome')==='1'||!firstContact)&&<Card title="客户端接入指引" className="echo-status-card">
    <Typography.Paragraph>在 Echo Agent 桌面端的组织设置中填写以下服务器地址，使用账号 <strong>{user.username}</strong> 和管理员分配的密码登录。模型地址与个人访问密钥会自动同步。</Typography.Paragraph>
    <Typography.Paragraph copyable>{data.serverUrl}</Typography.Paragraph>

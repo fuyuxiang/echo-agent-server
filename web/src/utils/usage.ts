@@ -16,5 +16,5 @@ export function usageFrom(period: string, now = Date.now()) {
 }
 
 export function actualTokens(data: { summary: { calls: number; totalTokens: number }; coverage?: { known: number } }) {
-  return data.summary.calls && data.coverage?.known === 0 ? '—' : data.summary.totalTokens
+  return data.summary.calls && data.coverage?.known === 0 ? null : data.summary.totalTokens
 }

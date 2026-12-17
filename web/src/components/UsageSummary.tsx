@@ -1,13 +1,27 @@
 import { Card, Col, Row, Statistic } from 'antd'
+import type { ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import type { UsageRanking } from '../api/operations'
+import { fmtTokenCount } from '../utils/format'
 
-export function UsageMetrics({ items }: { items: [string, number | string][] }) {
+type MetricValue = number | string | ReactElement
+
+export function renderTokenCount(value: number | null | undefined) {
+  return value == null ? '—' : <span title={`${value.toLocaleString('zh-CN')} Token`}>{fmtTokenCount(value)}</span>
+}
+
+export function UsageStatistic({ label, value }: { label: string; value: MetricValue }) {
+  return typeof value === 'object'
+    ? <Statistic title={label} formatter={() => value} />
+    : <Statistic title={label} value={value} />
+}
+
+export function UsageMetrics({ items }: { items: [string, MetricValue][] }) {
   return (
     <Row className="echo-metrics" gutter={[16, 16]}>
       {items.map(([label, value]) => (
         <Col key={label} xs={12} lg={6}>
-          <Card><Statistic title={label} value={value} /></Card>
+          <Card><UsageStatistic label={label} value={value} /></Card>
         </Col>
       ))}
     </Row>

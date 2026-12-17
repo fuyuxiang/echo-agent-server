@@ -26,6 +26,12 @@ export function fmtBytes(n: number): string {
   return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`
 }
 
+const compactTokenCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+
+export function fmtTokenCount(value: number): string {
+  return compactTokenCount.format(value)
+}
+
 export function fmtTime(ms: number | null | undefined): string {
   if (!ms) return '—'
   const d = new Date(ms)

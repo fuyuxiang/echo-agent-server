@@ -1,6 +1,8 @@
 import { Card, Collapse, Empty, Table } from 'antd'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { UsageDay } from '../api/operations'
+import { fmtTokenCount } from '../utils/format'
+import { renderTokenCount } from './UsageSummary'
 
 const known = (row: UsageDay) => row.knownCalls !== 0 || row.calls === 0
 const number = (n: number) => n.toLocaleString('zh-CN')
@@ -42,23 +44,27 @@ export default function UsageTrend({ items, showDailyData = true }: { items: Usa
   })
 
   const peak = Math.max(...rows.map(row => row.totalTokens))
-  const left = Math.max(36, number(peak).length * 8 + 10)
+  const valueTicks = [...new Set([0, Math.round(peak / 2), peak])].map(value => ({ value, label: fmtTokenCount(value) }))
+  const left = Math.max(36, ...valueTicks.map(({ label }) => label.length * 8 + 10))
   const right = width - 8
   const x = (i: number) => rows.length === 1 ? (left + right) / 2 : left + i * (right - left) / (rows.length - 1)
   const y = (value: number) => 146 - value / Math.max(1, peak) * 132
   const ticks = Math.min(rows.length - 1, Math.max(1, Math.floor((right - left) / 115)))
 
   return (
-    <Card title="Token 使用趋势" extra={<span className="echo-muted">单日峰值 {number(peak)} Token</span>}>
+    <Card title="Token 使用趋势" extra={<span className="echo-muted">单日峰值 {renderTokenCount(peak)} Token</span>}>
       <svg ref={chart} className="echo-line-chart" viewBox={`0 0 ${width} 180`} role="img" aria-labelledby={id}>
         <title id={id}>
           从 {rows[0].day} 到 {rows[rows.length - 1].day} 的每日 Token 用量
           {showDailyData && '，详细数值可展开数据表'}
         </title>
-        {[...new Set([0, Math.round(peak / 2), peak])].map(v => (
-          <g key={v}>
-            <line x1={left} x2={right} y1={y(v)} y2={y(v)} stroke="var(--echo-border)" />
-            <text x={left - 10} y={y(v) + 4} textAnchor="end">{number(v)}</text>
+        {valueTicks.map(({ value, label }) => (
+          <g key={value}>
+            <line x1={left} x2={right} y1={y(value)} y2={y(value)} stroke="var(--echo-border)" />
+            <text x={left - 10} y={y(value) + 4} textAnchor="end">
+              {label}
+              <title>{number(value)} Token</title>
+            </text>
           </g>
         ))}
         {segments.map(segment => (
