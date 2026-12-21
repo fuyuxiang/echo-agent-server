@@ -1,4 +1,5 @@
 import net from 'node:net'
+import { Readable } from 'node:stream'
 import JSZip from 'jszip'
 import type { Config } from '../config.js'
 
@@ -31,6 +32,14 @@ const EICAR = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$
 const BLOCKING = new Set<FindingSeverity>(['high', 'critical'])
 const TEXT_TYPES = new Set(['md', 'txt', 'qa', 'meeting'])
 const OOXML_ROOT: Record<string, string> = { docx: 'word/', pptx: 'ppt/', xlsx: 'xl/' }
+const XLSX_WORKBOOK_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
+const MAX_SKILL_FILE_BYTES = 20 * 1024 * 1024
+const MAX_SKILL_WORKBOOK_PARTS = 1000
+
+interface WorkbookScanBudget {
+  bytes: number
+  parts: number
+}
 
 function finding(
   code: string,
@@ -78,13 +87,63 @@ function detectedMime(data: Buffer, sourceType: string): string | null {
   return null
 }
 
+async function inspectWorkbookContents(
+  data: Buffer,
+  budget: WorkbookScanBudget,
+  findings: ScanFinding[]
+): Promise<boolean> {
+  // JSZip's CRC check inflates every entry. Bound actual decompression before
+  // running it on an archive nested inside a Skill.
+  const zip = await JSZip.loadAsync(data)
+  const entries = Object.values(zip.files)
+  budget.parts -= entries.length
+  if (budget.parts < 0) {
+    findings.push(finding('SKILL_WORKBOOK_SCAN_LIMIT', 'high', 'Skill 内的 Excel 模板文件条目超出安全扫描上限'))
+    return false
+  }
+  for (const entry of entries) {
+    if (entry.dir) continue
+    let tail = ''
+    let detected = false
+    for await (const chunk of new Readable().wrap(entry.nodeStream('nodebuffer'))) {
+      budget.bytes -= chunk.length
+      if (budget.bytes < 0) {
+        findings.push(finding('SKILL_WORKBOOK_SCAN_LIMIT', 'high', 'Skill 内的 Excel 模板解压后超出安全扫描上限', entry.name))
+        return false
+      }
+      if (!detected) {
+        const text = tail + chunk.toString('latin1')
+        if (text.includes(EICAR)) {
+          findings.push(finding('EICAR_TEST_SIGNATURE', 'critical', '检测到 EICAR 防病毒测试签名', entry.name))
+          detected = true
+        }
+        tail = text.slice(1 - EICAR.length)
+      }
+    }
+  }
+  return true
+}
+
+async function hasXlsxWorkbook(zip: JSZip): Promise<boolean> {
+  const types = zip.file('[Content_Types].xml')
+  if (!types || !zip.file('xl/workbook.xml')) return false
+  for (const [tag] of (await types.async('string')).matchAll(/<(?:[\w.-]+:)?Override\b[^<>]*>/g)) {
+    const partName = /\sPartName\s*=\s*(['"])([^'"]*)\1/.exec(tag)?.[2]
+    const contentType = /\sContentType\s*=\s*(['"])([^'"]*)\1/.exec(tag)?.[2]
+    if (partName === '/xl/workbook.xml' && contentType === XLSX_WORKBOOK_MIME) return true
+  }
+  return false
+}
+
 async function inspectOffice(
   data: Buffer,
   sourceType: string,
-  findings: ScanFinding[]
+  findings: ScanFinding[],
+  workbookBudget?: WorkbookScanBudget
 ): Promise<void> {
   let zip: JSZip
   try {
+    if (workbookBudget && !await inspectWorkbookContents(data, workbookBudget, findings)) return
     zip = await JSZip.loadAsync(data, { checkCRC32: true })
   } catch {
     findings.push(finding('DOC_ARCHIVE_INVALID', 'critical', 'Office 文件的 ZIP 结构无效'))
@@ -92,7 +151,8 @@ async function inspectOffice(
   }
   const names = Object.keys(zip.files)
   const expected = OOXML_ROOT[sourceType]
-  if (!zip.file('[Content_Types].xml') || !names.some((name) => name.startsWith(expected))) {
+  if (workbookBudget ? !await hasXlsxWorkbook(zip)
+    : !zip.file('[Content_Types].xml') || !names.some((name) => name.startsWith(expected))) {
     findings.push(finding('MIME_MISMATCH', 'critical', `文件内容与 ${sourceType} 扩展名不匹配`))
   }
   for (const name of names) {
@@ -277,6 +337,7 @@ export async function scanExpertDefinition(data: Buffer, cfg: Config): Promise<S
 
 export async function scanSkillPackage(data: Buffer, cfg: Config): Promise<ScanReport> {
   const findings: ScanFinding[] = []
+  const workbookBudget = { bytes: MAX_SKILL_FILE_BYTES, parts: MAX_SKILL_WORKBOOK_PARTS }
   let zip: JSZip
   try {
     zip = await JSZip.loadAsync(data, { checkCRC32: true })
@@ -289,8 +350,20 @@ export async function scanSkillPackage(data: Buffer, cfg: Config): Promise<ScanR
     const bytes = Buffer.from(await entry.async('uint8array'))
     if (bytes.toString('latin1').includes(EICAR)) findings.push(finding('EICAR_TEST_SIGNATURE', 'critical', '检测到 EICAR 防病毒测试签名', entry.name))
     if (/\.pdf$/i.test(entry.name)) inspectPdf(bytes, findings)
-    if (bytes.length > 20 * 1024 * 1024) {
+    if (bytes.length > MAX_SKILL_FILE_BYTES) {
       findings.push(finding('SKILL_FILE_TOO_LARGE', 'critical', '文件超过安全检查大小上限', entry.name)); continue
+    }
+    if (/\.xlsx$/i.test(entry.name)) {
+      if (!detectedMime(bytes, 'xlsx')) {
+        findings.push(finding('MIME_MISMATCH', 'critical', '文件内容与 xlsx 扩展名不匹配', entry.name))
+      } else {
+        const workbookFindings: ScanFinding[] = []
+        await inspectOffice(bytes, 'xlsx', workbookFindings, workbookBudget)
+        for (const item of workbookFindings) {
+          findings.push({ ...item, path: item.path ? `${entry.name}/${item.path}` : entry.name })
+        }
+      }
+      continue
     }
     if (bytes.includes(0)) {
       if (!(/\.(?:png|jpe?g|gif|webp)$/i.test(entry.name) && detectedMime(bytes, 'image')) && !(/\.pdf$/i.test(entry.name) && detectedMime(bytes, 'pdf'))) {

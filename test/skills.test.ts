@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import JSZip from 'jszip'
+import ExcelJS from 'exceljs'
 import type { FastifyInstance } from 'fastify'
 import { buildApp } from '../src/app.js'
 import { testConfig } from '../src/config.js'
@@ -107,8 +108,15 @@ describe('Skill 个人/企业发布与同步', () => {
   })
 
   it('组织 Skill 安全检查后自动可见，可同步、下载和验签', async () => {
-    const zip = await skillZip('customer-weekly')
+    const workbook = new ExcelJS.Workbook()
+    workbook.addWorksheet('交通费').getCell('A1').value = '交通费报销模板'
+    const template = Buffer.from(await workbook.xlsx.writeBuffer())
+    const archive = await JSZip.loadAsync(await skillZip('customer-weekly'))
+    const templatePath = 'assets/费用报销-交通费模板.xlsx'
+    archive.file(templatePath, template)
+    const zip = await archive.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
     const submitted = await submit(aliceToken, orgScope, zip)
+    expect(submitted.statusCode).toBe(200)
     expect(submitted.json().data.state).toBe('approved')
     const versionId = submitted.json().data.submissionId
 
@@ -127,6 +135,8 @@ describe('Skill 个人/企业发布与同步', () => {
     expect(createHash('sha256').update(reviewerDownload.rawPayload).digest('hex')).toBe(
       createHash('sha256').update(zip).digest('hex')
     )
+    const publishedArchive = await JSZip.loadAsync(reviewerDownload.rawPayload)
+    expect(await publishedArchive.file(templatePath)?.async('nodebuffer')).toEqual(template)
 
     const before = await app.inject({ method: 'GET', url: '/api/v1/skills', headers: bearer(bobToken) })
     expect(before.json().data).toHaveLength(1)

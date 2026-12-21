@@ -6,6 +6,13 @@ import { probeAntivirus, scanDocument, scanSkillPackage } from '../src/security/
 
 const cfg = testConfig()
 
+async function scanWorkbookAttachment(bytes: Buffer) {
+  const skill = new JSZip()
+  skill.file('SKILL.md', '# 报销技能')
+  skill.file('assets/template.xlsx', bytes)
+  return scanSkillPackage(await skill.generateAsync({ type: 'nodebuffer' }), cfg)
+}
+
 describe('发布前技术扫描', () => {
   it('接受仅有空 embeddings 目录的普通 PPTX，仍拒绝实际嵌入对象', async () => {
     const zip = new JSZip()
@@ -61,6 +68,35 @@ describe('发布前技术扫描', () => {
     expect(report.findings.map((item) => item.code)).toEqual(
       expect.arrayContaining(['SKILL_DANGEROUS_COMMAND', 'SKILL_SECRET', 'SKILL_BINARY_CONTENT'])
     )
+  })
+
+  it('拒绝扩展名为 xlsx 的文本和缺少工作簿的 ZIP', async () => {
+    const zip = new JSZip()
+    zip.file('[Content_Types].xml', '<Types/>')
+    zip.file('xl/placeholder.xml', '<placeholder/>')
+    const invalidAttachments = [Buffer.from('普通文本'), await zip.generateAsync({ type: 'nodebuffer' })]
+    for (const bytes of invalidAttachments) {
+      const report = await scanWorkbookAttachment(bytes)
+      expect(report.status).toBe('failed')
+      expect(report.findings).toContainEqual(expect.objectContaining({ code: 'MIME_MISMATCH', path: 'assets/template.xlsx' }))
+    }
+  })
+
+  it('保留 xlsx 内部的宏、嵌入对象和病毒签名检查', async () => {
+    const workbook = new JSZip()
+    workbook.file('[Content_Types].xml', '<Types><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>')
+    workbook.file('xl/workbook.xml', '<workbook/>')
+    workbook.file('xl/vbaProject.bin', Buffer.from([1, 2, 3]))
+    workbook.file('xl/embeddings/oleObject1.bin', Buffer.from([1, 2, 3]))
+    workbook.file('xl/sharedStrings.xml', 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+    const report = await scanWorkbookAttachment(await workbook.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
+    expect(report.status).toBe('failed')
+    expect(report.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'OFFICE_ACTIVE_CONTENT', path: 'assets/template.xlsx/xl/vbaProject.bin' }),
+      expect.objectContaining({ code: 'OFFICE_EMBEDDED_OBJECT', path: 'assets/template.xlsx/xl/embeddings/oleObject1.bin' }),
+      expect.objectContaining({ code: 'EICAR_TEST_SIGNATURE', path: 'assets/template.xlsx/xl/sharedStrings.xml' })
+    ]))
+    expect(report.findings.map(item => item.code)).not.toContain('MIME_MISMATCH')
   })
 
   it('防病毒引擎被设为必需但不可用时故障关闭', async () => {
