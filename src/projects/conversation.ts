@@ -6,6 +6,7 @@ import { loadAccessContext } from '../auth/scopes.js'
 import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import { callStructuredChat } from '../models/structured-chat.js'
 import { resolveChatConfig } from '../models/chat-config.js'
+import { AutomaticProjectMemory } from './automatic-memory.js'
 import { taskDocumentGuards } from './assignments.js'
 import { bm25Search } from '../kb/retrieve/recall.js'
 import { buildFtsQuery, indexableText } from '../kb/retrieve/text.js'
@@ -83,7 +84,11 @@ export class ProjectConversation {
   private current?: Promise<void>
   private readonly stopSignal = new AbortController()
 
-  constructor(private readonly app: FastifyInstance) {}
+  readonly automaticMemory: AutomaticProjectMemory
+
+  constructor(private readonly app: FastifyInstance) {
+    this.automaticMemory = new AutomaticProjectMemory(app)
+  }
 
   private get db(): DB { return this.app.deps.db }
 
@@ -95,10 +100,11 @@ export class ProjectConversation {
   async stop(): Promise<void> {
     clearInterval(this.timer)
     this.stopSignal.abort()
-    await this.current
+    await Promise.all([this.current, this.automaticMemory.stop()])
   }
 
   wake(): void {
+    this.automaticMemory.wake()
     if (this.current || this.stopSignal.signal.aborted) return
     this.current = this.processNext().catch(() => {
       this.app.log.warn('Project conversation worker could not finish the current pass')
@@ -336,6 +342,7 @@ export class ProjectConversation {
         this.db.prepare('UPDATE project_chat_fts SET search_text=? WHERE rowid=?')
           .run(indexableText(current.authorName + ' ' + text), current.sequence)
         this.db.prepare('UPDATE project_comments SET content=? WHERE project_id=? AND id=?').run(text, project.id, id)
+        this.automaticMemory.enqueue(project.id, id)
       }
       // An edit preserves the message identity and acknowledgement. A new
       // explicit message is needed for another automatic turn.
@@ -485,6 +492,7 @@ export class ProjectConversation {
       JSON.stringify(input.references ?? []), JSON.stringify(input.guards ?? []), JSON.stringify(input.messageRevisions ?? []), Date.now())
     this.db.prepare('INSERT INTO project_chat_fts (rowid,search_text) VALUES (?,?)')
       .run(row.lastInsertRowid, indexableText(input.authorName + ' ' + input.text))
+    if (input.authorKind === 'human') this.automaticMemory.enqueue(projectId, id)
     return this.getMessage(projectId, id)!
   }
 

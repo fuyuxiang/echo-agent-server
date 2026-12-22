@@ -124,6 +124,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
   return {
    ...p,...workflow,
    ...conversation.readState(p,userId),
+   automaticMemories:conversation.automaticMemory.snapshot(p.id),
    runs:(db.prepare(`SELECT r.id,r.task_id AS taskId,r.actor_id AS actorId,r.session_id AS sessionId,r.status,r.model_id AS modelId,
     r.expert_name AS expertName,r.expert_version AS expertVersion,r.summary,r.updated_at AS updatedAt,t.source_message_id AS sourceMessageId
     FROM project_runs r JOIN project_tasks t ON t.id=r.task_id WHERE r.project_id=? ORDER BY r.updated_at DESC LIMIT 100`).all(p.id) as ProjectRunRow[]).filter(row=>visible(row.taskId))
@@ -168,7 +169,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)
- route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
+ route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
  const cursor = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
  const conversationPath = '/api/v1/projects/:projectId/conversation'
  route('GET',conversationPath,req=>{
@@ -499,6 +500,9 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    const result=db.prepare(`UPDATE project_decisions SET content=?,rationale=?,status=?,confirmed_by=?,supersedes_id=?,revision=revision+1,updated_at=? WHERE id=? AND project_id=? AND revision=?`)
     .run(input.content??current.content,input.rationale??current.rationale,input.status??current.status,input.status==='active'?actor(req):current.confirmed_by,input.supersedesId??current.supersedes_id,Date.now(),decisionId,p.id,input.expectedRevision)
    if(!result.changes)throw new ProjectError(409,'决策已变更，请刷新后重试')
+   if((input.status??current.status)==='active'){
+    conversation.automaticMemory.supersede(p.id,current.source_message_id,input.content??current.content)
+   }
    if(current.source_message_id)conversation.postReference(p,current.source_message_id,
     input.status==='active'?'已确认项目决定':input.status==='retired'?'已撤回项目决定':'已更新项目决定',
     {kind:'decision',id:decisionId,title:input.content??current.content})
