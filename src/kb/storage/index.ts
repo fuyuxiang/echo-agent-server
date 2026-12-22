@@ -18,6 +18,7 @@ export interface Storage {
 
 const EXT_RE = /^[A-Za-z0-9]{1,8}$/
 export type StoragePartition =
+  | 'private/project-deliveries'
   | 'quarantine/documents'
   | 'published/documents'
   | 'quarantine/skills'
@@ -25,6 +26,7 @@ export type StoragePartition =
   | 'published/misc'
 
 const PARTITIONS = new Set<StoragePartition>([
+  'private/project-deliveries',
   'quarantine/documents',
   'published/documents',
   'quarantine/skills',

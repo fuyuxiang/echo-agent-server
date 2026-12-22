@@ -6,6 +6,7 @@ import { loadAccessContext } from '../auth/scopes.js'
 import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import { callStructuredChat } from '../models/structured-chat.js'
 import { resolveChatConfig } from '../models/chat-config.js'
+import { taskDocumentGuards } from './assignments.js'
 import { bm25Search } from '../kb/retrieve/recall.js'
 import { buildFtsQuery, indexableText } from '../kb/retrieve/text.js'
 import { lexicalOverlapScore } from '../models/reranker.js'
@@ -291,6 +292,21 @@ export class ProjectConversation {
     })
   }
 
+  /** In the publication transaction, bind both references to the same guarded message. */
+  postDelivery(project: Project, sourceId: string | null, taskId: string, documentId: string): string {
+    const audience = this.clearance(project.id)
+    const reply = sourceId ? this.assertMessage(project, sourceId) : undefined
+    const task = this.resolveReference(project, audience, { kind: 'task', id: taskId })
+    const file = this.document(project, audience, documentId)
+    if (!task || !file || file.scopeId !== project.scopeId) throw new ProjectChatFault(403, '交付资料已不可见')
+    const { id, title, version } = file
+    return this.insert(project.id, {
+      authorId: 'system', authorName: '项目工作台', authorKind: 'system', text: '任务成果已审核通过并发布到项目资料。', reply,
+      references: [task.ref, { kind: 'document', id, title }], attachments: [{ id, title, version }],
+      guards: [...new Set([...(task.documents ?? []), id])]
+    }).id
+  }
+
   updateMessage(project: Project, userId: string, id: string, expectedRevision: number, text?: string) {
     return this.db.transaction(() => {
       const member = this.members(project.id).find(row => row.id === userId && row.role !== 'viewer')
@@ -375,8 +391,9 @@ export class ProjectConversation {
     if (row.status === 'ready' && row.currentId === id && canUseProjectKnowledgeScope(this.db, project, row.scopeId)) return row
   }
 
-  private allowedDocuments(project: Project, clearance: number, value: string): boolean {
-    return (JSON.parse(value) as string[]).every(id => !!this.document(project, clearance, id))
+  allowedDocuments(project: Project, clearance: number, value: string | string[]): boolean {
+    const ids = typeof value === 'string' ? JSON.parse(value) as string[] : value
+    return ids.every(id => !!this.document(project, clearance, id))
   }
 
   private sourceDocumentGuards(projectId: string, messageIds: Array<string | null>): string[] {
@@ -420,19 +437,21 @@ export class ProjectConversation {
       return { ref: { kind, id, title: row.authorName + ' 的项目消息' }, text: row.text, documents: JSON.parse(row.guards) as string[] }
     }
     if (kind === 'task') {
-      const row = this.db.prepare('SELECT title,source_message_id AS messageId FROM project_tasks WHERE project_id=? AND id=?')
-        .get(project.id, id) as { title: string; messageId: string | null } | undefined
-      const source = row?.messageId ? this.getMessage(project.id, row.messageId) : undefined
-      if (!row || (source && !this.allowedDocuments(project, clearance, source.guards))) return
-      return { ref: { kind, id, title: row.title }, text: '', documents: source ? JSON.parse(source.guards) as string[] : [] }
+      const row = this.db.prepare('SELECT title FROM project_tasks WHERE project_id=? AND id=?')
+        .get(project.id, id) as { title: string } | undefined
+      if (!row) return
+      const documents = taskDocumentGuards(this.db, project.id, id)
+      if (documents.some(docId => !this.document(project, clearance, docId))) return
+      return { ref: { kind, id, title: row.title }, text: '', documents }
     }
-    const row = this.db.prepare(`SELECT d.content,d.source_document_id AS documentId,d.source_message_id AS messageId,t.source_message_id AS taskMessageId
+    const row = this.db.prepare(`SELECT d.content,d.source_document_id AS documentId,d.source_message_id AS messageId,t.id AS taskId
       FROM project_decisions d LEFT JOIN project_tasks t ON t.id=d.source_task_id AND t.project_id=d.project_id
       WHERE d.project_id=? AND d.id=?`).get(project.id, id) as {
-        content: string; documentId: string | null; messageId: string | null; taskMessageId: string | null
+        content: string; documentId: string | null; messageId: string | null; taskId: string | null
       } | undefined
     if (!row) return
-    const documents = this.sourceDocumentGuards(project.id, [row.messageId, row.taskMessageId])
+    const documents = this.sourceDocumentGuards(project.id, [row.messageId])
+    if (row.taskId) documents.push(...taskDocumentGuards(this.db, project.id, row.taskId))
     if (row.documentId) documents.push(row.documentId)
     if (documents.some(docId => !this.document(project, clearance, docId))) return
     return { ref: { kind, id, title: row.content.slice(0, 72) }, text: row.content, documents }
@@ -630,17 +649,18 @@ export class ProjectConversation {
     }
 
     const decisions = this.db.prepare(`SELECT d.id,d.content,d.rationale,d.revision,d.updated_at AS updatedAt,
-      d.source_document_id AS documentId,d.source_message_id AS messageId,u.display_name AS confirmedBy,t.source_message_id AS taskMessageId
+      d.source_document_id AS documentId,d.source_message_id AS messageId,u.display_name AS confirmedBy,t.id AS taskId
       FROM project_decisions d LEFT JOIN users u ON u.id=d.confirmed_by
       LEFT JOIN project_tasks t ON t.id=d.source_task_id AND t.project_id=d.project_id
       WHERE d.project_id=? AND d.status='active' ORDER BY d.updated_at DESC LIMIT 500`).all(project.id) as Array<{
-        id: string; content: string; rationale: string; documentId: string | null; messageId: string | null; taskMessageId: string | null
+        id: string; content: string; rationale: string; documentId: string | null; messageId: string | null; taskId: string | null
         confirmedBy: string | null; updatedAt: number; revision: number
       }>
     decisions.sort((a, b) => lexicalOverlapScore(query, b.content) - lexicalOverlapScore(query, a.content))
     const confirmations: Fact[] = []
     for (const decision of decisions.slice(0, 7)) {
-      const documents = this.sourceDocumentGuards(project.id, [decision.messageId, decision.taskMessageId])
+      const documents = this.sourceDocumentGuards(project.id, [decision.messageId])
+      if (decision.taskId) documents.push(...taskDocumentGuards(this.db, project.id, decision.taskId))
       if (decision.documentId) documents.push(decision.documentId)
       if (documents.some(id => !this.document(project, audience, id))) continue
       confirmations.push({
@@ -649,18 +669,17 @@ export class ProjectConversation {
         documents, decisionRevision: [decision.id, decision.revision]
       })
     }
-    const tasks = this.db.prepare(`SELECT t.id,t.title,t.status,t.revision,t.description,t.acceptance,t.review_note AS reviewNote,t.source_message_id AS messageId,
+    const tasks = this.db.prepare(`SELECT t.id,t.title,t.status,t.revision,t.description,t.acceptance,t.review_note AS reviewNote,
       u.display_name AS assignee FROM project_tasks t LEFT JOIN users u ON u.id=t.assignee_id
       WHERE t.project_id=? ORDER BY t.updated_at DESC LIMIT 500`).all(project.id) as Array<{
         id: string; title: string; status: string; revision: number; description: string; acceptance: string
-        messageId: string | null; assignee: string | null; reviewNote: string
+        assignee: string | null; reviewNote: string
       }>
     tasks.sort((a, b) => lexicalOverlapScore(query, b.title) - lexicalOverlapScore(query, a.title))
     const labels: Record<string, string> = { pending: '待开始', in_progress: '进行中', blocked: '阻塞', review: '待验收', accepted: '已验收' }
     const work: Fact[] = []
     for (const task of tasks.slice(0, 7)) {
-      const origin = task.messageId ? this.getMessage(project.id, task.messageId) : undefined
-      const documents = origin ? JSON.parse(origin.guards) as string[] : []
+      const documents = taskDocumentGuards(this.db, project.id, task.id)
       if (documents.some(id => !this.document(project, audience, id))) continue
       work.push({ ref: { kind: 'task', id: task.id, title: task.title }, documents, taskRevision: [task.id, task.revision],
         text: `工作项：${task.title}；当前状态：${labels[task.status]}；负责人：${task.assignee ?? '未分配'}。${task.description.slice(0, 570)}\n验收要求：${task.acceptance.slice(0, 430)}。${task.reviewNote ? '最近验收说明：' + task.reviewNote.slice(0, 300) : ''}` })

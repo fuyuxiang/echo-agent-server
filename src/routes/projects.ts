@@ -1,3 +1,7 @@
+import {projectSourceType,ProjectError,type Project,type Role,type ProjectServices} from '../projects/services.js'
+import {registerAssignments,assignmentFields,assignmentVisible} from '../projects/assignments.js'
+import {registerDeliveries,deliveryFields,publishedDelivery} from '../projects/deliveries.js'
+import {registerExecution,executionFields,claimSchema,protectChange,reserveExecution,admitExecution} from '../projects/execution.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
@@ -14,7 +18,7 @@ import { ok, fail } from '../reply.js'
 import { createDocumentFamily } from '../dao/documents.js'
 import { recordProjectEvent, removeProjectMember } from '../dao/projects.js'
 import { enqueueIngest } from '../kb/ingest/worker.js'
-import { sourceTypeFromName } from '../kb/ingest/parse.js'
+
 import { sourceCapabilityError } from '../kb/ingest/capabilities.js'
 import { scanDocument } from '../security/content-scanner.js'
 import { canAccessDocument, loadAccessContext } from '../auth/scopes.js'
@@ -54,9 +58,7 @@ const DecisionInput = z.object({
  content: z.string().trim().min(1).max(8000), rationale: z.string().max(8000).default(''),
  sourceTaskId: z.string().nullable().default(null), sourceDocumentId: z.string().nullable().default(null), sourceMessageId: SourceMessageId, clientRequestId: z.string().uuid().optional()
 }).strict()
-type Project = { id: string; scopeId: string; name: string; goal: string; ownerId: string; revision: number; updatedAt: number; deletedAt: number | null }
-type Role = 'admin' | 'collaborator' | 'viewer'
-class ProjectError extends Error { constructor(readonly status: number, message: string) { super(message) } }
+const workflow = {assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true}
 
 export function registerProjectRoutes(app: FastifyInstance): void {
  const { db, cfg, storage } = app.deps
@@ -114,21 +116,29 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  const snapshot = (p: Project, userId: string) => {
   const clearance=(db.prepare('SELECT clearance FROM users WHERE id=?').get(userId) as {clearance:number}).clearance
   const sourceVisible = (id: string | null) => conversation.sourceKnowledgeVisible(p, id)
-  const taskSource = db.prepare('SELECT source_message_id AS id FROM project_tasks WHERE project_id=? AND id=?')
+  const verified=new Set<string>(), visibility=new Map<string,boolean>()
+  const visible = (id:string) => {
+   if(!visibility.has(id)) visibility.set(id,assignmentVisible(services,p,id))
+   return visibility.get(id)
+  }
   return {
-   ...p,
+   ...p,...workflow,
    ...conversation.readState(p,userId),
    runs:(db.prepare(`SELECT r.id,r.task_id AS taskId,r.actor_id AS actorId,r.session_id AS sessionId,r.status,r.model_id AS modelId,
     r.expert_name AS expertName,r.expert_version AS expertVersion,r.summary,r.updated_at AS updatedAt,t.source_message_id AS sourceMessageId
-    FROM project_runs r JOIN project_tasks t ON t.id=r.task_id WHERE r.project_id=? ORDER BY r.updated_at DESC LIMIT 100`).all(p.id) as ProjectRunRow[]).filter(row=>sourceVisible(row.sourceMessageId))
+    FROM project_runs r JOIN project_tasks t ON t.id=r.task_id WHERE r.project_id=? ORDER BY r.updated_at DESC LIMIT 100`).all(p.id) as ProjectRunRow[]).filter(row=>visible(row.taskId))
      .map(({sourceMessageId:_source,...run})=>run),
    members:db.prepare(`SELECT m.user_id AS userId,u.username,u.display_name AS displayName,m.role,m.joined_at AS joinedAt,u.status
     FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.joined_at,m.user_id`).all(p.id),
    tasks:(db.prepare(`SELECT t.id,t.title,t.description,t.acceptance,t.assignee_id AS assigneeId,u.display_name AS assigneeName,t.status,t.revision,t.updated_at AS updatedAt,t.source_message_id AS sourceMessageId,t.review_note AS reviewNote
-    FROM project_tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE project_id=? ORDER BY t.created_at,t.id LIMIT 500`).all(p.id) as ProjectTaskRow[]).filter(row=>sourceVisible(row.sourceMessageId)),
+    FROM project_tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE project_id=? ORDER BY t.created_at,t.id LIMIT 500`).all(p.id) as ProjectTaskRow[]).filter(row=>visible(row.id)).map(row=>{
+     const fields=assignmentFields(db,p.id,row.id)
+     return {...row,...fields,...deliveryFields(db,p.id,row.id,userId),publishedDocument:publishedDelivery(db,p.id,row.id),
+       ...executionFields(services,p,row.id,userId,Boolean(fields.dependencyIds?.length||fields.inputResources?.length),verified)}
+   }),
    decisions:(db.prepare(`SELECT id,content,rationale,status,source_task_id AS sourceTaskId,source_document_id AS sourceDocumentId,supersedes_id AS supersedesId,
     confirmed_by AS confirmedBy,revision,updated_at AS updatedAt,source_message_id AS sourceMessageId FROM project_decisions WHERE project_id=? ORDER BY created_at DESC,id LIMIT 500`).all(p.id) as ProjectDecisionRow[]).filter(row=>sourceVisible(row.sourceMessageId)
-    && (!row.sourceTaskId||sourceVisible((taskSource.get(p.id,row.sourceTaskId) as {id:string|null}|undefined)?.id??null))
+    && (!row.sourceTaskId||visible(row.sourceTaskId))
     ).map(row=>({...row,history:db.prepare('SELECT revision,content,rationale,status,changed_at AS updatedAt FROM project_decision_history WHERE decision_id=? ORDER BY revision DESC LIMIT 100').all(row.id)})),
    comments:db.prepare(`SELECT c.id,c.content,c.created_at AS createdAt,u.display_name AS actorName FROM project_comments c JOIN users u ON u.id=c.actor_id WHERE c.project_id=? ORDER BY c.created_at DESC,c.id DESC LIMIT 100`).all(p.id),
    assets:db.prepare(`SELECT d.id,d.family_id AS familyId,d.title,d.version,d.status,d.fail_reason AS failReason,d.fts_status AS ftsStatus,d.vector_status AS vectorStatus,
@@ -142,7 +152,11 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  }
  const route = (method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',url:string,handler:(req:FastifyRequest)=>unknown|Promise<unknown>) => {
   app.route({method,url,preHandler:app.authenticate,handler:async(req,reply)=>{
-   try { return reply.send(ok(await handler(req))) }
+   try {
+    const value=await handler(req)
+    if(Buffer.isBuffer(value)) return reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff').type('application/octet-stream').send(value)
+    return reply.send(ok(value))
+   }
    catch(e) {
     if(e instanceof ProjectError||e instanceof ProjectChatFault||e instanceof ProjectSettingsFault) return reply.code(e.status).send(fail(e.status*10,e.message))
     if(e instanceof z.ZodError) return reply.code(400).send(fail(4001,'项目请求参数不合法'))
@@ -150,7 +164,11 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    }
   }})
  }
- route('GET','/api/v1/projects/capabilities',()=>({version:6,projectConversation:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
+ const services:ProjectServices={app,db,route,actor,pid,project,conversation,event,snapshot}
+ registerAssignments(services)
+ registerDeliveries(services)
+ registerExecution(services)
+ route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
  const cursor = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
  const conversationPath = '/api/v1/projects/:projectId/conversation'
  route('GET',conversationPath,req=>{
@@ -376,6 +394,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    const before=db.prepare('SELECT status,revision FROM project_tasks WHERE project_id=? AND id=?')
     .get(p.id,taskId) as {status:string;revision:number}|undefined
    if(!before||before.revision!==expectedRevision)throw new ProjectError(409,'工作项已变更，请刷新后重试')
+   protectChange(services,p,taskId,actor(req),input)
    const returning=(before.status==='review'||before.status==='accepted')&&(input.status==='pending'||input.status==='blocked')
    if(returning&&p.role!=='admin')throw new ProjectError(403,'请由项目管理员退回工作项')
    if(returning&&!input.reviewNote)throw new ProjectError(400,'请填写退回原因')
@@ -392,12 +411,13 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    }
    event(p,actor(req),'task_updated',taskId)
   }).immediate()
-  return {updated:true}
+  return {updated:true,...db.prepare('SELECT id,revision,status,assignee_id AS assigneeId FROM project_tasks WHERE id=? AND project_id=?').get(taskId,p.id) as object}
  })
  route('POST','/api/v1/projects/:projectId/tasks/:taskId/claim',req=>{
   const p=project(pid(req),actor(req),true),{taskId}=req.params as {taskId:string}
-  const input=z.object({expectedRevision:Revision}).strict().parse(req.body)
+  const input=claimSchema.parse(req.body)
   db.transaction(()=>{
+   reserveExecution(services,p,taskId,actor(req),input)
    const result=db.prepare("UPDATE project_tasks SET assignee_id=?,status='in_progress',revision=revision+1,updated_by=?,updated_at=? WHERE id=? AND project_id=? AND revision=? AND status!='accepted'")
     .run(actor(req),actor(req),Date.now(),taskId,p.id,input.expectedRevision)
    if(!result.changes)throw new ProjectError(409,'工作项已被更新或已验收，请刷新后接手')
@@ -405,7 +425,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     .get(taskId,p.id) as {title:string;id:string|null}
    if(source.id)conversation.postReference(p,source.id,'工作项已接手',{kind:'task',id:taskId,title:source.title})
    event(p,actor(req),'task_claimed',taskId)
-  })()
+  }).immediate()
   return snapshot(project(p.id,actor(req)),actor(req))
  })
  route('POST','/api/v1/projects/:projectId/decisions',req=>{
@@ -416,7 +436,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
      .get(p.id,actor(req),input.clientRequestId) as {id:string}|undefined
     if(existing)return existing
    }
-   if(input.sourceTaskId&&!db.prepare('SELECT 1 FROM project_tasks WHERE id=? AND project_id=?').get(input.sourceTaskId,p.id))throw new ProjectError(400,'决策来源工作项不属于当前项目')
+   if(input.sourceTaskId&&!assignmentVisible(services,p,input.sourceTaskId))throw new ProjectError(400,'决策来源工作项不属于当前项目')
    if(input.sourceDocumentId&&!db.prepare('SELECT 1 FROM documents WHERE id=? AND scope_id=? AND sensitivity<=(SELECT clearance FROM users WHERE id=?)').get(input.sourceDocumentId,p.scopeId,actor(req)))throw new ProjectError(400,'决策来源文档不可访问')
    if((db.prepare('SELECT count(*) AS n FROM project_decisions WHERE project_id=?').get(p.id) as {n:number}).n>=500)throw new ProjectError(409,'项目决策已达到上限')
    if(input.sourceMessageId)conversation.assertMessage(p,input.sourceMessageId)
@@ -437,7 +457,9 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    if(existing){
     if(existing.projectId!==p.id||existing.actorId!==actor(req)||existing.sessionId!==input.sessionId||existing.taskId!==input.taskId)throw new ProjectError(409,'运行记录身份不匹配')
     if(existing.status!=='running'||input.status==='running')return
+    if(!assignmentVisible(services,p,input.taskId))throw new ProjectError(404,'任务或来源已不可用')
     db.prepare('UPDATE project_runs SET status=?,summary=?,updated_at=? WHERE id=?').run(input.status,input.summary,Date.now(),input.runId)
+    db.prepare('DELETE FROM project_execution_claims WHERE project_id=? AND task_id=? AND run_id=?').run(p.id,input.taskId,input.runId)
     // A late result from a previous owner cannot overwrite a newly claimed or accepted task.
     const result=db.prepare(`UPDATE project_tasks SET status=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=? AND project_id=? AND assignee_id=? AND status='in_progress'
      AND revision=(SELECT task_revision FROM project_runs WHERE id=?)`).run(input.status==='completed'?'review':'blocked',Date.now(),actor(req),input.taskId,p.id,actor(req),input.runId)
@@ -450,6 +472,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     if(input.status!=='running')throw new ProjectError(409,'运行尚未登记，请重试同步')
     const task=db.prepare("SELECT revision FROM project_tasks WHERE id=? AND project_id=? AND assignee_id=? AND status IN ('in_progress','review','blocked')").get(input.taskId,p.id,actor(req)) as {revision:number}|undefined
     if(!task)throw new ProjectError(409,'工作项已移交或状态改变，请刷新后执行')
+    admitExecution(services,p,actor(req),input)
     // Every admitted execution owns a new task revision, including a follow-up
     // by the same person. An older turn can finish after a replacement starts.
     db.prepare("UPDATE project_tasks SET status='in_progress',revision=revision+1,updated_at=?,updated_by=? WHERE id=?").run(Date.now(),actor(req),input.taskId)
@@ -457,7 +480,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(input.runId,p.id,input.taskId,actor(req),input.sessionId,'running',task.revision+1,input.modelId??null,input.expertName??null,input.expertVersion??null,Date.now(),Date.now())
    }
    event(p,actor(req),'run_updated',input.runId)
-  })()
+  }).immediate()
   return {recorded:true}
  })
  route('PATCH','/api/v1/projects/:projectId/decisions/:decisionId',req=>{
@@ -486,7 +509,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  route('POST','/api/v1/projects/:projectId/assets',async req=>{
   const userId=actor(req),p=project(pid(req),userId,true),data=await req.file()
   if(!data)throw new ProjectError(400,'请选择文件')
-  const name=data.filename,sourceType=sourceTypeFromName(name)
+  const name=data.filename,sourceType=projectSourceType(name)
   if(!sourceType){data.file.resume();throw new ProjectError(415,'不支持此文件类型')}
   const buf=await data.toBuffer()
   if(data.file.truncated)throw new ProjectError(413,'文件超出上传限制')
