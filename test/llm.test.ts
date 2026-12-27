@@ -5,6 +5,8 @@ import { testConfig } from '../src/config.js'
 import { buildApp } from '../src/app.js'
 import { createUser } from '../src/dao/users.js'
 import { ensureOrgScope } from '../src/server.js'
+import { quotaUsage, recoverStaleCalls } from '../src/gateway/usage.js'
+import { SseFrames } from '../src/gateway/llm-stream.js'
 
 let db: DB
 let app: FastifyInstance
@@ -43,6 +45,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   await app.close()
   db.close()
@@ -134,5 +138,136 @@ describe('OpenAI-compatible LLM proxy', () => {
     expect(res.statusCode).toBe(200)
     expect(res.json().data).toEqual({ choices: [] })
     expect(res.body).not.toContain('server-only-secret')
+  })
+})
+
+const startChatStream = () => app.inject({
+  method: 'POST',
+  url: '/api/v1/llm/v1/chat/completions',
+  headers: { authorization: `Bearer ${accessToken}` },
+  payload: { stream: true, messages: [{ role: 'user', content: 'mock SSE fixture' }] }
+}).then(response => response)
+
+const tokenFrame = 'data: {"choices":[{"delta":{"reasoning_content":"progress"}}]}\n\n'
+
+async function mockStream() {
+  const encoder = new TextEncoder()
+  let start!: (signal: AbortSignal) => void
+  const started = new Promise<AbortSignal>(resolve => { start = resolve })
+  let upstream!: ReadableStreamDefaultController<Uint8Array>
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    const signal = init.signal as AbortSignal
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        upstream = controller
+        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+      }
+    })
+    start(signal)
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+  }))
+  const response = startChatStream()
+  const signal = await started
+  await vi.advanceTimersByTimeAsync(0)
+  return {
+    response,
+    signal,
+    push: (text: string) => upstream.enqueue(encoder.encode(text)),
+    close: () => upstream.close(),
+    fail: () => upstream.error(new Error('mock socket reset'))
+  }
+}
+
+describe('model SSE deadlines and accounting', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  })
+
+  it('streams past 120s, 180s and 5 minutes while active and settles terminal usage', async () => {
+    const fixedTimeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const ctrl = new AbortController()
+      setTimeout(() => ctrl.abort(), ms)
+      return ctrl.signal
+    })
+    const stream = await mockStream()
+    for (let i = 0; i < 8; i++) {
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(stream.signal.aborted).toBe(false)
+      stream.push(tokenFrame)
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(fixedTimeout).not.toHaveBeenCalledWith(180_000)
+    recoverStaleCalls(db)
+    expect(db.prepare('SELECT outcome FROM model_calls').get()).toEqual({ outcome: 'running' })
+    expect(quotaUsage(db, { target_type: 'org', window: 'rolling', window_hours: 1, currency: 'CNY' }).concurrent).toBe(1)
+    const terminal = 'data: {"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":30}}\n\ndata: [DONE]\n\n'
+    stream.push(terminal)
+    stream.close()
+    const result = await stream.response
+    expect(result.body).toBe(tokenFrame.repeat(8) + terminal)
+    expect(db.prepare('SELECT outcome, accounting_state, total_tokens FROM model_calls').get())
+      .toEqual({ outcome: 'succeeded', accounting_state: 'complete', total_tokens: 40 })
+  })
+
+  it('returns a structured HTTP timeout before upstream headers arrive', async () => {
+    let start!: () => void
+    const started = new Promise<void>(resolve => { start = resolve })
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      start()
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+      })
+    }))
+    const result = startChatStream()
+    await started
+    await vi.advanceTimersByTimeAsync(120_000)
+    const response = await result
+    expect(response.statusCode).toBe(504)
+    expect(response.json().error.code).toBe('echo_upstream_first_byte_timeout')
+    expect(db.prepare('SELECT error_code FROM model_calls').get()).toEqual({ error_code: 'echo_upstream_first_byte_timeout' })
+  })
+
+  it.each([
+    ['first bytes', 'echo_upstream_first_byte_timeout'],
+    ['idle', 'echo_upstream_idle_timeout'],
+    ['abrupt close', 'echo_upstream_stream_closed'],
+    ['socket error', 'echo_upstream_stream_error'],
+    ['total deadline', 'echo_upstream_stream_deadline']
+  ])('reports %s with a structured SSE error and no synthetic completion', async (mode, code) => {
+    if (mode === 'total deadline') app.deps.cfg.llmStreamMaxMs = 8_000
+    const stream = await mockStream()
+    if (mode !== 'first bytes') {
+      stream.push(tokenFrame + 'data: {"choices":[')
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    if (mode === 'abrupt close') stream.close()
+    else if (mode === 'socket error') stream.fail()
+    else await vi.advanceTimersByTimeAsync(mode === 'total deadline' ? 8_000 : 120_000)
+    const response = await stream.response
+    const frames = response.body.split('\n\n').filter(Boolean)
+    const error = JSON.parse(frames.pop()!.slice(6))
+    expect(error.error).toMatchObject({ code, type: 'echo_proxy_error' })
+    expect(frames).toEqual(mode === 'first bytes' ? [] : [tokenFrame.trimEnd()])
+    expect(db.prepare('SELECT outcome, error_code FROM model_calls').get()).toEqual({ outcome: 'interrupted', error_code: code })
+  })
+
+  it('keeps an already finished choice when its optional usage trailer stalls', async () => {
+    const stream = await mockStream()
+    const finished = 'data: {"choices":[{"finish_reason":"stop"}]}\n\n'
+    stream.push(finished)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect((await stream.response).body).toBe(finished)
+    expect(db.prepare('SELECT accounting_state, error_code FROM model_calls').get())
+      .toEqual({ accounting_state: 'unknown', error_code: 'echo_upstream_idle_timeout' })
+  })
+
+  it('preserves SSE bytes at every split, including CRLF and multibyte text', () => {
+    const bytes = Buffer.from(': ping\r\n\r\ndata: 中文\r\n\r\ndata: second\r\rdata: third\n\n')
+    for (let split = 1; split < bytes.length; split++) {
+      const frames = new SseFrames()
+      const output = [frames.push(bytes.subarray(0, split)), frames.push(bytes.subarray(split))]
+      expect(Buffer.concat(output.filter((frame): frame is Buffer => Boolean(frame)))).toEqual(bytes)
+    }
   })
 })

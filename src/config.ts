@@ -97,6 +97,11 @@ const Schema = z.object({
   rateLimitLlmPerMin: z.coerce.number().int().nonnegative().default(20),
   rateLimitLoginPerMin: z.coerce.number().int().nonnegative().default(5),
 
+  // Keep upstream waits below the bundled reverse proxy's 180s read timeout.
+  llmStreamFirstByteMs: z.coerce.number().int().min(1_000).max(150_000).default(120_000),
+  llmStreamIdleMs: z.coerce.number().int().min(1_000).max(150_000).default(120_000),
+  llmStreamMaxMs: z.coerce.number().int().min(1_000).max(24 * 3600_000).default(30 * 60_000),
+
   // 受约束 Agentic RAG 的硬预算。即使模型要求继续搜索，也不能越过轮次、
   // 查询数和单次推理超时，避免提示注入或坏计划造成无限循环与成本失控。
   agenticMaxRounds: z.coerce.number().int().min(1).max(5).default(3),
@@ -152,6 +157,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     rateLimitRetrievePerMin: env.ECHO_RATE_LIMIT_RETRIEVE,
     rateLimitLlmPerMin: env.ECHO_RATE_LIMIT_LLM,
     rateLimitLoginPerMin: env.ECHO_RATE_LIMIT_LOGIN,
+    llmStreamFirstByteMs: env.ECHO_LLM_STREAM_FIRST_BYTE_MS,
+    llmStreamIdleMs: env.ECHO_LLM_STREAM_IDLE_MS,
+    llmStreamMaxMs: env.ECHO_LLM_STREAM_MAX_MS,
     agenticMaxRounds: env.ECHO_AGENTIC_MAX_ROUNDS,
     agenticMaxQueries: env.ECHO_AGENTIC_MAX_QUERIES,
     agenticReasoningTimeoutMs: env.ECHO_AGENTIC_REASONING_TIMEOUT_MS,

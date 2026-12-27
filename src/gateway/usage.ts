@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { DB } from '../db/index.js';
 import type { Config } from '../config.js';
+import { LlmStreamFailure } from './llm-stream.js';
 export interface UsageContext {
     db: DB;
     cfg: Config;
@@ -27,12 +28,17 @@ const object = (v: unknown): Record<string, any> => v && typeof v === 'object' ?
 export class UsageObserver {
     usage: Usage = { input: null, output: null, cached: 0, reasoning: 0, total: null };
     terminal = false;
+    streamFailed = false;
     private decoder = new TextDecoder();
     private buffer = '';
     private json = '';
     constructor(private sse = false) { }
     observe(value: unknown): void {
         const j = object(value);
+        if (j.type === 'error' || j.type === 'response.failed' || j.type === 'response.incomplete' || j.error) {
+            this.streamFailed = true;
+            this.terminal = true;
+        }
         if (j.type === 'message_stop' || j.type === 'response.completed')
             this.terminal = true;
         const u = object(j.usage ?? object(j.response).usage ?? object(j.message).usage);
@@ -64,9 +70,12 @@ export class UsageObserver {
                 this.json += value;
             return;
         }
+        this.pushSseText(value);
+    }
+    private pushSseText(value: string, final = false): void {
         this.buffer += value;
-        // Normalize CRLF after concatenation so a split CR/LF stays intact.
-        this.buffer = this.buffer.replace(/\r\n/g, '\n');
+        // Hold a trailing CR so a split CRLF stays intact.
+        this.buffer = this.buffer.replace(final ? /\r\n?/g : /\r\n|\r(?!$)/g, '\n');
         let end: number;
         while ((end = this.buffer.indexOf('\n\n')) >= 0) {
             const event = this.buffer.slice(0, end);
@@ -89,12 +98,12 @@ export class UsageObserver {
             catch { /* non-JSON events carry no usage */ }
         }
     }
-    end(): void {
+    end(allowTrailingFrame = true): void {
         const tail = this.decoder.decode();
         if (this.sse) {
-            this.buffer += tail;
-            if (this.buffer.trim())
-                this.event(this.buffer.replace(/\r\n/g, '\n'));
+            this.pushSseText(tail, true);
+            if (allowTrailingFrame && this.buffer.trim())
+                this.event(this.buffer.replace(/\r\n?/g, '\n'));
         }
         else {
             try {
@@ -115,7 +124,7 @@ export function windowStart(window: string, hours: number, now = Date.now()): nu
     const d = new Date(now + 8 * 3600000);
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), window === 'month' ? 1 : d.getUTCDate()) - 8 * 3600000;
 }
-export function recoverStaleCalls(db: DB): void { db.prepare("UPDATE model_calls SET outcome='interrupted',accounting_state=CASE WHEN total_tokens IS NULL THEN 'unknown' ELSE 'partial' END,finished_at=?,error_code='process_interrupted' WHERE outcome='running' AND started_at<?").run(Date.now(), Date.now() - 300000); }
+export function recoverStaleCalls(db: DB): void { db.prepare("UPDATE model_calls SET outcome='interrupted',accounting_state=CASE WHEN total_tokens IS NULL THEN 'unknown' ELSE 'partial' END,finished_at=?,error_code='process_interrupted' WHERE outcome='running' AND COALESCE(last_activity_at, started_at)<?").run(Date.now(), Date.now() - 300000); }
 export function settings(db: DB): any { return db.prepare("SELECT * FROM gateway_settings WHERE id='default'").get(); }
 export function quotaUsage(db: DB, rule: any, now = Date.now()): any {
     const col = { org: null, department: 'department_id', user: 'user_id', key: 'key_id' }[rule.target_type as 'org' | 'department' | 'user' | 'key'];
@@ -126,16 +135,18 @@ export function quotaUsage(db: DB, rule: any, now = Date.now()): any {
     COALESCE(SUM(CASE WHEN currency=? THEN MAX(COALESCE(estimated_cost,0),COALESCE(reserved_cost,0)) ELSE 0 END),0) AS cost,
     SUM(CASE WHEN estimated_cost IS NULL AND (accounting_state='complete' OR reserved_cost IS NULL) AND currency=? AND outcome!='rejected' THEN 1 ELSE 0 END) AS unpriced
     FROM model_calls WHERE started_at>=?${where}`).get(rule.currency, rule.currency,since, ...args) as any;
-    const live = db.prepare(`SELECT SUM(CASE WHEN started_at>=? THEN 1 ELSE 0 END) AS rpm,
-    SUM(CASE WHEN outcome='running' AND started_at>=? THEN 1 ELSE 0 END) AS concurrent
-    FROM model_calls WHERE started_at>=?${where}`).get(now - 60000, now - 180000, now - 180000, ...args) as any;
-    return { ...total, rpm: live.rpm ?? 0, concurrent: live.concurrent ?? 0, since };
+    const rpm = db.prepare(`SELECT COUNT(*) AS count FROM model_calls WHERE started_at>=?${where}`).get(now - 60000, ...args) as { count: number };
+    const concurrent = db.prepare(`SELECT COUNT(*) AS count FROM model_calls WHERE outcome='running'
+    AND COALESCE(last_activity_at, started_at)>=?${where}`).get(now - 300000, ...args) as { count: number };
+    return { ...total, rpm: rpm.count, concurrent: concurrent.count, since };
 }
 interface Meta {
     source: string;
     model?: string;
     protocol?: string;
     estimatedTokens?: number;
+    /** The SSE proxy supplies its own abort signal and observes terminal frames. */
+    streamObserver?: UsageObserver;
     units?: Record<string, number | string>;
 }
 export function beginCall(ctx: UsageContext, meta: Meta, reserved: number): string {
@@ -195,16 +206,27 @@ export async function meteredFetch(input: string | URL | Request, init: RequestI
     const reserve = meta.estimatedTokens ?? (Buffer.byteLength(typeof init?.body === 'string' ? init.body : '') + Number(body.max_completion_tokens ?? body.max_tokens ?? settings(ctx.db).max_output_tokens));
     const id = beginCall(ctx, { ...meta, model: meta.model ?? body.model }, reserve);
     const empty: Usage = { input: null, output: null, cached: 0, reasoning: 0, total: null };
+    let signal = init?.signal;
+    if (!meta.streamObserver) {
+        const timeout = AbortSignal.timeout(180000);
+        signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    }
+    const failureCode = (error: unknown, fallback: string) => {
+        const reason = signal?.reason ?? error;
+        return reason instanceof LlmStreamFailure ? reason.code : fallback;
+    };
     let response: Response;
     try {
-        response = await fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000) });
+        response = await fetch(input, { ...init, signal });
     }
     catch (e) {
-        settleCall(ctx.db, id, empty, null, 'failed', false, e instanceof Error ? e.name : 'network');
+        settleCall(ctx.db, id, empty, null, 'failed', false, failureCode(e, e instanceof Error ? e.name : 'network'));
         throw e;
     }
-    const isSse = (response.headers.get('content-type') ?? '').includes('text/event-stream');
-    const observer = new UsageObserver(isSse);
+    const contentType = response.headers.get('content-type');
+    const isSse = contentType?.includes('text/event-stream') ?? Boolean(meta.streamObserver);
+    const streamObserver = isSse && response.ok ? meta.streamObserver : undefined;
+    const observer = streamObserver ?? new UsageObserver(isSse);
     const requestId = response.headers.get('x-request-id') ?? response.headers.get('request-id');
     if (requestId)
         ctx.db.prepare('UPDATE model_calls SET upstream_request_id=? WHERE id=?').run(requestId, id);
@@ -214,26 +236,44 @@ export async function meteredFetch(input: string | URL | Request, init: RequestI
     }
     const reader = response.body.getReader();
     let settled = false;
-    const finish = (complete: boolean, error?: string) => { if (settled)
-        return; settled = true; observer.end(); if (meta.source === 'embedding' && observer.usage.input !== null && observer.usage.output === null)
-        observer.usage.output = 0; settleCall(ctx.db, id, observer.usage, response.status, response.ok ? (complete ? 'succeeded' : 'interrupted') : 'failed', complete && (!isSse || observer.terminal), error); };
+    let lastActivity = Date.now();
+    const finish = (receivedEof: boolean, error?: string) => {
+        if (settled) return;
+        settled = true;
+        observer.end(!streamObserver);
+        if (meta.source === 'embedding' && observer.usage.input !== null && observer.usage.output === null)
+            observer.usage.output = 0;
+        let outcome = 'interrupted';
+        if (!response.ok || observer.streamFailed) outcome = 'failed';
+        else if (receivedEof && (!streamObserver || observer.terminal)) outcome = 'succeeded';
+        if (receivedEof && streamObserver && !observer.terminal) error = 'echo_upstream_stream_closed';
+        const complete = receivedEof && (!isSse || observer.terminal) && !observer.streamFailed;
+        settleCall(ctx.db, id, observer.usage, response.status, outcome, complete, error);
+    };
     const stream = new ReadableStream<Uint8Array>({
-        async pull(controller) { try {
-            const { done, value } = await reader.read();
-            if (done) {
-                finish(true);
-                controller.close();
+        async pull(controller) {
+            try {
+                const { done, value } = await reader.read();
+                if (done) {
+                    finish(true);
+                    controller.close();
+                } else {
+                    observer.push(value);
+                    if (streamObserver && Date.now() - lastActivity >= 30_000) {
+                        lastActivity = Date.now();
+                        ctx.db.prepare('UPDATE model_calls SET last_activity_at=? WHERE id=? AND finished_at IS NULL').run(lastActivity, id);
+                    }
+                    controller.enqueue(value);
+                }
+            } catch (e) {
+                finish(false, failureCode(e, streamObserver ? 'echo_upstream_stream_error' : 'stream_error'));
+                controller.error(e);
             }
-            else {
-                observer.push(value);
-                controller.enqueue(value);
-            }
+        },
+        async cancel(reason) {
+            finish(false, failureCode(reason, 'cancelled'));
+            await reader.cancel(reason);
         }
-        catch (e) {
-            finish(false, 'stream_error');
-            controller.error(e);
-        } },
-        async cancel(reason) { finish(false, 'cancelled'); await reader.cancel(reason); }
-    });
+    }, streamObserver ? { highWaterMark: 0 } : undefined);
     return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
 }

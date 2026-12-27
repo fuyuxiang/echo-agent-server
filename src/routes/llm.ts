@@ -1,5 +1,6 @@
 import { authenticateKey } from '../gateway/keys.js'
-import { meteredFetch, usageContext, settings, QuotaError } from '../gateway/usage.js'
+import { meteredFetch, usageContext, settings, QuotaError, UsageObserver } from '../gateway/usage.js'
+import { LlmStreamDeadline, LlmStreamFailure, SseFrames, streamErrorFrame } from '../gateway/llm-stream.js'
 import { once } from 'node:events'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
@@ -46,6 +47,11 @@ function proxyError(
   return reply.code(status).send({
     error: { message, type: 'echo_proxy_error', code: String(code) }
   })
+}
+
+function requestTimeout(reply: FastifyReply, openAiCompatible: boolean, failure: LlmStreamFailure): FastifyReply {
+  if (!openAiCompatible) return proxyError(reply, false, 504, 5041, failure.message)
+  return reply.code(504).send({ error: failure.payload })
 }
 
 export function registerLlmRoutes(app: FastifyInstance): void {
@@ -110,95 +116,119 @@ export function registerLlmRoutes(app: FastifyInstance): void {
         stream: parsed.data.stream
       })
 
+      const deadline = chatProtocol && parsed.data.stream ? new LlmStreamDeadline(app.deps.cfg) : undefined
+      const streamObserver = deadline ? new UsageObserver(true) : undefined
       const ctrl = new AbortController()
-      const timer = setTimeout(() => ctrl.abort(), 120_000)
+      const signal = deadline?.signal ?? ctrl.signal
+      const timer = deadline ? undefined : setTimeout(() => ctrl.abort(), 120_000)
       const abortOnDisconnect = (): void => {
-        if (!reply.raw.writableEnded) ctrl.abort()
+        if (reply.raw.writableEnded) return
+        if (deadline) deadline.abort('client_disconnected')
+        else ctrl.abort()
       }
       reply.raw.once('close', abortOnDisconnect)
 
-      let upstream: Response
       try {
-        upstream = await meteredFetch(target, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${m.key}`,
-            ...(protocol==='anthropic'?{'x-api-key':m.key!,'anthropic-version':'2023-06-01'}:{})
-          },
-          body: JSON.stringify(upstreamBody),
-          signal: ctrl.signal
-        }, {source:chatProtocol?'desktop_chat':protocol,model:upstreamModel,protocol,units:protocol==='images'?{requestedImages:Number(upstreamBody.n??1)}:protocol==='speech'?{inputCharacters:Array.from(String(upstreamBody.input??upstreamBody.text??'')).length}:undefined})
-      } catch (e) {
-        clearTimeout(timer)
-        reply.raw.off('close', abortOnDisconnect)
-        if (e instanceof QuotaError) return proxyError(reply,openAiCompatible,429,4291,e.message)
-        const message = ctrl.signal.aborted
-          ? '上游请求超时或客户端已断开'
-          : `上游不可达: ${(e as Error).message}`
-        return proxyError(reply, openAiCompatible, 502, 5021, message)
-      }
+        let upstream: Response
+        try {
+          upstream = await meteredFetch(target, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${m.key}`,
+              ...(protocol === 'anthropic' ? { 'x-api-key': m.key, 'anthropic-version': '2023-06-01' } : {})
+            },
+            body: JSON.stringify(upstreamBody),
+            signal
+          }, {
+            source: chatProtocol ? 'desktop_chat' : protocol,
+            model: upstreamModel,
+            protocol,
+            streamObserver,
+            units: protocol === 'images' ? { requestedImages: Number(upstreamBody.n ?? 1) }
+              : protocol === 'speech' ? { inputCharacters: Array.from(String(upstreamBody.input ?? upstreamBody.text ?? '')).length }
+                : undefined
+          })
+        } catch (e) {
+          if (reply.raw.destroyed) return reply
+          if (e instanceof QuotaError) return proxyError(reply, openAiCompatible, 429, 4291, e.message)
+          if (signal.reason instanceof LlmStreamFailure) {
+            req.log.warn({ code: signal.reason.code }, 'LLM request timed out before response')
+            return requestTimeout(reply, openAiCompatible, signal.reason)
+          }
+          const message = signal.aborted ? '上游请求超时或客户端已断开' : `上游不可达: ${(e as Error).message}`
+          return proxyError(reply, openAiCompatible, 502, 5021, message)
+        }
 
-      if (!upstream.ok) {
-        const bodyText = await upstream.text().catch(() => '')
-        clearTimeout(timer)
-        reply.raw.off('close', abortOnDisconnect)
-        if (openAiCompatible) {
+        const contentType = upstream.headers.get('content-type')
+        if (!upstream.ok) {
+          const bodyText = await upstream.text().catch(() => '')
+          if (reply.raw.destroyed) return reply
+          if (signal.reason instanceof LlmStreamFailure) {
+            req.log.warn({ code: signal.reason.code }, 'LLM request timed out before response')
+            return requestTimeout(reply, openAiCompatible, signal.reason)
+          }
+          if (!openAiCompatible) return reply.code(upstream.status).send(fail(upstream.status, bodyText.slice(0, 500)))
           try {
             return reply.code(upstream.status).send(JSON.parse(bodyText))
           } catch {
-            return proxyError(
-              reply,
-              true,
-              upstream.status,
-              upstream.status,
-              bodyText.slice(0, 500)
-            )
+            return proxyError(reply, true, upstream.status, upstream.status, bodyText.slice(0, 500))
           }
         }
-        return reply.code(upstream.status).send(fail(upstream.status, bodyText.slice(0, 500)))
-      }
 
-      if (!parsed.data.stream && !(upstream.headers.get('content-type')??'').includes('text/event-stream')) {
-        try {
-          const type = upstream.headers.get('content-type')??'application/json'
-          if (protocol==='speech' && !type.includes('json')) return reply.header('content-type',type).send(Buffer.from(await upstream.arrayBuffer()))
-          const body = await upstream.json()
-          return reply.send(openAiCompatible ? body : ok(body))
-        } catch { return proxyError(reply,openAiCompatible,502,5022,'上游响应格式不兼容') }
-        finally { clearTimeout(timer); reply.raw.off('close',abortOnDisconnect) }
-      }
-
-      if (!upstream.body) {
-        clearTimeout(timer)
-        reply.raw.off('close', abortOnDisconnect)
-        return proxyError(reply, openAiCompatible, 502, 5022, '上游无响应体')
-      }
-
-      reply.hijack()
-      reply.raw.statusCode = upstream.status
-      reply.raw.setHeader(
-        'content-type',
-        upstream.headers.get('content-type') ?? 'text/event-stream; charset=utf-8'
-      )
-      reply.raw.setHeader('cache-control', 'no-cache')
-      reply.raw.setHeader('x-accel-buffering', 'no')
-      const reader = upstream.body.getReader()
-      try {
-        for (;;) {
-          const { value, done } = await reader.read()
-          if (done) break
-          if (!reply.raw.write(Buffer.from(value))) await once(reply.raw, 'drain')
+        if (!parsed.data.stream && !contentType?.includes('text/event-stream')) {
+          try {
+            const type = contentType ?? 'application/json'
+            if (protocol === 'speech' && !type.includes('json')) return reply.header('content-type', type).send(Buffer.from(await upstream.arrayBuffer()))
+            const body = await upstream.json()
+            return reply.send(openAiCompatible ? body : ok(body))
+          } catch {
+            return proxyError(reply, openAiCompatible, 502, 5022, '上游响应格式不兼容')
+          }
         }
-      } catch {
-        ctrl.abort()
+
+        if (!upstream.body) return proxyError(reply, openAiCompatible, 502, 5022, '上游无响应体')
+        const frames = streamObserver && (contentType?.includes('text/event-stream') ?? true) ? new SseFrames() : undefined
+        reply.hijack()
+        reply.raw.statusCode = upstream.status
+        reply.raw.setHeader('content-type', contentType ?? 'text/event-stream; charset=utf-8')
+        reply.raw.setHeader('cache-control', 'no-cache')
+        reply.raw.setHeader('x-accel-buffering', 'no')
+        const reader = upstream.body.getReader()
+        try {
+          for (;;) {
+            const { value, done } = await reader.read()
+            signal.throwIfAborted()
+            if (done) {
+              if (frames && !streamObserver?.terminal) throw new LlmStreamFailure('echo_upstream_stream_closed')
+              break
+            }
+            const complete = frames ? frames.push(value) : value
+            if (complete?.length && !reply.raw.write(complete)) {
+              deadline?.waitForClient()
+              await once(reply.raw, 'drain', { signal })
+            }
+            deadline?.waitForUpstream()
+          }
+        } catch (cause) {
+          const reason = signal.reason ?? cause
+          const failure = reason instanceof LlmStreamFailure ? reason : new LlmStreamFailure('echo_upstream_stream_error')
+          if (frames && !streamObserver?.terminal && !reply.raw.destroyed && failure.code !== 'client_disconnected') {
+            req.log.warn({ code: failure.code }, 'LLM response stream interrupted')
+            reply.raw.write(streamErrorFrame(failure, protocol))
+          }
+          if (!deadline) ctrl.abort()
+          await reader.cancel(failure).catch(() => {})
+        } finally {
+          reader.releaseLock()
+          if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end()
+        }
+        return reply
       } finally {
         clearTimeout(timer)
+        deadline?.close()
         reply.raw.off('close', abortOnDisconnect)
-        reader.releaseLock()
-        if (!reply.raw.writableEnded) reply.raw.end()
       }
-      return reply
     }
 
   const authenticate = async (req:FastifyRequest, reply:FastifyReply):Promise<void> => {
