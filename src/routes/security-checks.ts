@@ -6,7 +6,7 @@ import { processPublication, publicationTables, type PublicationKind } from '../
 import { fail, ok } from '../reply.js'
 export const securityRecords = `SELECT 'document' AS kind,id,title,submitter_id,target_scope AS scope_id,sensitivity,state,scan_status,scan_report_json,scan_started_at,scan_completed_at,auto_retry_at,review_note,created_at,result_document_id AS asset_id,'document' AS asset_kind FROM document_submissions
     UNION ALL SELECT 'skill',v.id,f.name,v.submitter_id,f.scope_id,0,v.state,v.scan_status,v.scan_report_json,v.scan_started_at,v.scan_completed_at,v.auto_retry_at,v.review_note,v.created_at,f.id,'skill' FROM skill_versions v JOIN skill_families f ON f.id=v.family_id
-    UNION ALL SELECT 'promotion',id,COALESCE(json_extract(payload,'$.title'),substr(json_extract(payload,'$.content'),1,120)),submitter_id,target_scope,COALESCE(json_extract(payload,'$.sensitivity'),0),state,scan_status,scan_report_json,scan_started_at,scan_completed_at,auto_retry_at,review_note,created_at,result_id,CASE payload_type WHEN 'memory' THEN 'memory' ELSE 'document' END FROM promotions`
+    UNION ALL SELECT 'promotion',id,json_extract(payload,'$.title'),submitter_id,target_scope,COALESCE(json_extract(payload,'$.sensitivity'),0),state,scan_status,scan_report_json,scan_started_at,scan_completed_at,auto_retry_at,review_note,created_at,result_id,'document' FROM promotions WHERE payload_type='document'`
 export const securityAttention = `(c.state='pending' AND (c.scan_status='failed' OR COALESCE(c.scan_started_at,c.created_at)<CAST(strftime('%s','now') AS INTEGER)*1000-600000)) OR (c.scan_status='failed' AND d.status='follow_up')`
 export function registerSecurityCheckRoutes(app: FastifyInstance) {
   const {db} = app.deps, admin={preHandler:[app.authenticate,requireAdmin]}
@@ -43,7 +43,7 @@ export function registerSecurityCheckRoutes(app: FastifyInstance) {
     const row:any=kind==='skill'?db.prepare('SELECT v.*,f.scope_id AS target_scope FROM skill_versions v JOIN skill_families f ON f.id=v.family_id WHERE v.id=?').get(id):db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id)
     const ctx=loadManagementContext(db,(req as AuthedRequest).claims.sub,'admin')
     const scope=row&&db.prepare('SELECT kind FROM scopes WHERE id=?').get(row.target_scope) as any
-    if(!row||!scope||scope.kind==='personal'||!ctx.scopeIds.includes(row.target_scope)||(row.sensitivity??0)>ctx.clearance)return reply.code(404).send(fail(4041,'记录不存在或无权处理'))
+    if(!row||(kind==='promotion'&&row.payload_type!=='document')||!scope||scope.kind==='personal'||!ctx.scopeIds.includes(row.target_scope)||(row.sensitivity??0)>ctx.clearance)return reply.code(404).send(fail(4041,'记录不存在或无权处理'))
     if(!['pending','rejected'].includes(row.state))return reply.code(409).send(fail(4091,'已发布、已撤回或已停用记录不能重新发布；请提交新版本'))
     const now=Date.now()
     const updated=db.prepare(`UPDATE ${table} SET state='pending',scan_status='queued',auto_retry_at=NULL,scan_started_at=NULL WHERE id=? AND state IN ('pending','rejected') AND (review_lock IS NULL OR review_lease_until<?)`).run(id,now)

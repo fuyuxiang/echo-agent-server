@@ -43,21 +43,13 @@ const FeedbackSchema = z.object({
 function mergeResults(
   results: RetrieveResponse[],
   limit: number,
-  tokenBudget: number,
-  workspaceRef?: string
+  tokenBudget: number
 ): RetrieveResponse {
   const byChunk = new Map<string, RetrievedChunk>()
-  const byMemory = new Map<string, RetrieveResponse['memories'][number]>()
   for (const result of results) {
     for (const chunk of result.chunks) {
       const prior = byChunk.get(chunk.chunkId)
       if (!prior || chunk.score > prior.score) byChunk.set(chunk.chunkId, chunk)
-    }
-    for (const memory of result.memories) {
-      const prior = byMemory.get(memory.id)
-      if (!prior || memory.relevanceScore > prior.relevanceScore) {
-        byMemory.set(memory.id, memory)
-      }
     }
   }
   const chunks: RetrievedChunk[] = []
@@ -80,18 +72,7 @@ function mergeResults(
   }
   return {
     chunks,
-    memories: [...byMemory.values()]
-      .sort((a, b) => {
-        const trust = { reported: 0, reviewed: 1, verified: 2 }
-        const contextualScore = (memory: typeof a): number =>
-          memory.relevanceScore
-          + (workspaceRef && memory.workspaceRef === workspaceRef ? 0.12 : 0)
-          + trust[memory.trust] * 0.02
-          + memory.confidence * 0.04
-        return Number(a.stale) - Number(b.stale)
-          || contextualScore(b) - contextualScore(a)
-      })
-      .slice(0, 12),
+    memories: [],
     suggestAsk: [...people.values()].slice(0, 3),
     diagnostics: {
       bm25Hits: results.reduce((sum, item) => sum + item.diagnostics.bm25Hits, 0),
@@ -102,36 +83,6 @@ function mergeResults(
       totalMs: results.reduce((sum, item) => sum + item.diagnostics.totalMs, 0)
     }
   }
-}
-
-/**
- * A reviewed experience is first-class task evidence, not decorative metadata.
- * Convert it only for the coverage assessor; the public response keeps the
- * richer memory shape and does not pretend that a memory is a document chunk.
- */
-function evidenceForAssessment(result: RetrieveResponse): RetrievedChunk[] {
-  const memoryEvidence: RetrievedChunk[] = result.memories.map((memory) => ({
-    chunkId: `memory:${memory.id}`,
-    docId: `memory:${memory.id}`,
-    docTitle: `${memory.scopeName} / ${memory.kind}`,
-    text: [memory.content, memory.rationale, memory.outcome].filter(Boolean).join('\n'),
-    score: memory.confidence,
-    scopeKind: memory.scopeKind,
-    modality: 'text',
-    sourceType: 'memory',
-    source: memory.scopeKind === 'personal' ? 'L2' : 'L3',
-    citation: {
-      page: null,
-      heading: memory.kind,
-      startMs: null,
-      endMs: null,
-      openUrl: ''
-    },
-    owner: null,
-    stale: memory.stale,
-    updatedAt: memory.updatedAt
-  }))
-  return [...result.chunks, ...memoryEvidence]
 }
 
 export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
@@ -187,13 +138,13 @@ export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
         filters: input.filters,
         multiHop: false
       }))))
-      const merged = mergeResults(retrievals, input.limit, input.tokenBudget, input.workspaceRef)
+      const merged = mergeResults(retrievals, input.limit, input.tokenBudget)
       assessment = await assessEvidence(
         db,
         app.deps.cfg,
         input.task,
         plan,
-        evidenceForAssessment(merged)
+        merged.chunks
       )
       if (assessment.sufficient || queries >= app.deps.cfg.agenticMaxQueries) break
       pending = assessment.followUpQueries.length > 0
@@ -201,8 +152,7 @@ export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
         : fallbackFollowUpQueries(input.task, merged.chunks, assessment.missingFacts, round + 1)
     }
 
-    const result = mergeResults(retrievals, input.limit, input.tokenBudget, input.workspaceRef)
-    const memories = result.memories
+    const result = mergeResults(retrievals, input.limit, input.tokenBudget)
     const context = {
       traceId,
       sufficient: assessment.sufficient,
@@ -218,10 +168,10 @@ export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
         rounds
       },
       evidence: result.chunks,
-      memories,
-      runbooks: memories.filter((memory) => memory.kind === 'howto'),
-      gotchas: memories.filter((memory) => memory.kind === 'pitfall'),
-      rules: memories.filter((memory) => memory.kind === 'decision' || memory.kind === 'convention'),
+      memories: [],
+      runbooks: [],
+      gotchas: [],
+      rules: [],
       suggestedPeople: result.suggestAsk ?? [],
       diagnostics: { ...result.diagnostics, latencyMs: Date.now() - startedAt }
     }
@@ -234,13 +184,12 @@ export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
     ).run(
       randomUUID(), traceId, claims.sub, 'context', input.task,
       input.taskId ?? null, input.sessionId ?? null, input.workspaceRef ?? null,
-      JSON.stringify(memories.map((memory) => memory.id)),
+      '[]',
       JSON.stringify(result.chunks.map((chunk) => chunk.chunkId)),
       'unknown', Date.now()
     )
     app.audit(req, 'knowledge_context', traceId, {
       sufficient: assessment.sufficient,
-      memories: memories.length,
       citations: result.chunks.length,
       rounds,
       queries,
@@ -257,20 +206,18 @@ export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
     const input = parsed.data
     const claims = (req as AuthedRequest).claims
     const ownedTrace = db.prepare(
-      `SELECT result_ids AS resultIds, citation_ids AS citationIds
+      `SELECT citation_ids AS citationIds
          FROM knowledge_usage_events
         WHERE trace_id=? AND user_id=? AND action='context'
         ORDER BY created_at LIMIT 1`
     ).get(input.traceId, claims.sub) as
-      | { resultIds: string | null; citationIds: string | null }
+      | { citationIds: string | null }
       | undefined
     if (!ownedTrace) return reply.code(404).send(fail(4041, '上下文追踪记录不存在'))
-    const servedResults = parseIds(ownedTrace.resultIds)
     const servedCitations = parseIds(ownedTrace.citationIds)
-    const resultIds = input.resultIds ?? servedResults
     const citationIds = input.citationIds ?? servedCitations
     if (
-      resultIds.some((id) => !servedResults.includes(id))
+      (input.resultIds?.length ?? 0) > 0
       || citationIds.some((id) => !servedCitations.includes(id))
     ) {
       return reply.code(400).send(fail(4002, '反馈只能关联本次上下文实际返回的结果'))
@@ -286,7 +233,7 @@ export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
       ).run(
         id, input.traceId, claims.sub, input.action, input.taskId ?? null,
         input.sessionId ?? null, input.workspaceRef ?? null,
-        JSON.stringify(resultIds), JSON.stringify(citationIds),
+        '[]', JSON.stringify(citationIds),
         input.outcome, input.feedback ?? null, now
       )
       const insert = db.prepare(
@@ -294,9 +241,6 @@ export function registerKnowledgeContextRoutes(app: FastifyInstance): void {
            (id, trace_id, user_id, result_id, result_kind, outcome, created_at)
          VALUES (?,?,?,?,?,?,?)`
       )
-      for (const resultId of resultIds) {
-        insert.run(randomUUID(), input.traceId, claims.sub, resultId, 'memory', input.outcome, now)
-      }
       for (const citationId of citationIds) {
         insert.run(randomUUID(), input.traceId, claims.sub, citationId, 'citation', input.outcome, now)
       }

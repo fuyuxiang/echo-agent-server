@@ -15,7 +15,6 @@ const AppLayout = lazy(() => import('./components/AppLayout'))
 const Login = lazy(() => import('./pages/Login'))
 const Documents = lazy(() => import('./pages/Documents'))
 const SecurityChecks = lazy(() => import('./pages/SecurityChecks'))
-const Memories = lazy(() => import('./pages/Memories'))
 const MemberDetail = lazy(() => import('./pages/MemberDetail'))
 const Users = lazy(() => import('./pages/Users'))
 const Groups = lazy(() => import('./pages/Groups'))
@@ -47,7 +46,6 @@ export default function App() {
               <Route path="/security" element={<SecurityChecks />} />
               <Route path="/review" element={<Navigate to="/security" replace />} />
               <Route path="/documents" element={<Documents />} />
-              <Route path="/memories" element={<Memories />} />
               <Route path="/skills" element={<Skills />} />
               <Route path="/model-config" element={<ModelConfig />} />
               <Route path="/usage" element={<Usage />} />

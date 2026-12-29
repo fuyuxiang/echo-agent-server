@@ -36,36 +36,9 @@ describe('knowledge operations and product boundaries', () => {
         db.prepare("INSERT INTO memory_conflicts(id,a_id,b_id,reason,created_at) VALUES('c','shared','private','test',1)").run();
         const scopes = (await app.inject({ url: '/api/v1/scopes', headers: bearer(admin) })).json().data;
         expect(scopes.some((s: any) => s.id === personal)).toBe(false);
-        const memories = (await app.inject({ url: '/api/v1/memories?page=1', headers: bearer(admin) })).json().data;
-        expect(memories.total).toBe(1);
-        expect((await app.inject({ url: '/api/v1/memories/conflicts', headers: bearer(admin) })).json().data).toEqual([]);
-        expect((await app.inject({ method: 'PATCH', url: '/api/v1/memories/private', headers: bearer(admin), payload: { content: 'change' } })).statusCode).toBe(403);
-        expect((await app.inject({ url: '/api/v1/memories/private/versions', headers: bearer(admin) })).statusCode).toBe(404);
-    });
-    it('enforces clearance on conflicts and merges without reducing sensitivity', async () => {
-        memory('a', org(), 2);
-        memory('b', org(), 1);
-        db.prepare("INSERT INTO memory_conflicts(id,a_id,b_id,reason,created_at) VALUES('c','a','b','test',1)").run();
-        db.prepare("UPDATE users SET role='curator' WHERE id=?").run(aliceId);
-        const c = await login('alice');
-        expect((await app.inject({ url: '/api/v1/memories/conflicts', headers: bearer(c) })).json().data).toHaveLength(0);
-        expect((await app.inject({ method: 'POST', url: '/api/v1/memories/conflicts/c/resolve', headers: bearer(c), payload: { resolution: 'keep_a', note: 'test' } })).statusCode).toBe(403);
-        const res = await app.inject({ method: 'POST', url: '/api/v1/memories/conflicts/c/resolve', headers: bearer(admin), payload: { resolution: 'merge', mergedContent: '合并的经验', note: '已核对' } });
-        expect(res.statusCode).toBe(200);
-        const id = res.json().data.resultId;
-        expect((db.prepare('SELECT sensitivity FROM org_memories WHERE id=?').get(id) as any).sensitivity).toBe(2);
-    });
-    it('paginates memories, records old versions and rejects stale edits', async () => {
-        for (let i = 0; i < 23; i++)
-            memory(`m${i}`, org());
-        const page = (await app.inject({ url: '/api/v1/memories?page=2&size=20', headers: bearer(admin) })).json().data;
-        expect(page.total).toBe(23);
-        expect(page.items).toHaveLength(3);
-        expect((await app.inject({ method: 'PATCH', url: '/api/v1/memories/m0', headers: bearer(admin), payload: { content: 'new', ifUnmodifiedSince: 1 } })).statusCode).toBe(200);
-        const history = (await app.inject({ url: '/api/v1/memories/m0/versions', headers: bearer(admin) })).json().data;
-        expect(JSON.parse(history[0].snapshot).content).toBe('经验 m0');
-        expect((await app.inject({ method: 'PATCH', url: '/api/v1/memories/m0', headers: bearer(admin), payload: { content: 'stale', ifUnmodifiedSince: 1 } })).statusCode).toBe(409);
-    });
+        const memories = await app.inject({ url: '/api/v1/memories?page=1', headers: bearer(admin) })
+        expect(memories.statusCode).toBe(404)
+    })
     it('protects group cycles and nonempty deletes, and keeps scope names consistent', async () => {
         const create = async (name: string, parentId?: string) => (await app.inject({ method: 'POST', url: '/api/v1/admin/groups', headers: bearer(admin), payload: { name, parentId } })).json().data;
         const a = await create('A'), b = await create('B', a.id);
@@ -87,8 +60,10 @@ describe('knowledge operations and product boundaries', () => {
     it('requires verification and optimistic concurrency before closing maintenance', async () => {
         const created = await app.inject({ method: 'POST', url: '/api/v1/admin/maintenance', headers: bearer(admin), payload: { question: '如何报销？', ownerId: adminId } });
         const id = created.json().data.id;
-        memory('verified-maintenance',org());
-        const update = (state: string, version: number) => app.inject({ method: 'PATCH', url: `/api/v1/admin/maintenance/${id}`, headers: bearer(admin), payload: { state, version, note: '已补充制度并通过检索复测',resultAssetId:'verified-maintenance',resultAssetKind:'memory',verificationNote:'实际提问并确认补充材料可以回答报销流程' } });
+        const family = createDocumentFamily(db, { scopeId: org(), title: '报销制度', ownerId: adminId });
+        db.prepare("INSERT INTO documents(id,scope_id,title,source_type,content_hash,status,version,family_id,fts_status,created_at,updated_at) VALUES(?,?,'报销制度','txt',?,'ready',1,?,'ready',1,1)").run('verified-maintenance', org(), 'verified-maintenance', family);
+        db.prepare('UPDATE document_families SET current_document_id=? WHERE id=?').run('verified-maintenance', family);
+        const update = (state: string, version: number) => app.inject({ method: 'PATCH', url: `/api/v1/admin/maintenance/${id}`, headers: bearer(admin), payload: { state, version, note: '已补充制度并通过检索复测',resultAssetId:'verified-maintenance',resultAssetKind:'document',verificationNote:'实际提问并确认补充材料可以回答报销流程' } });
         expect((await update('closed', 1)).statusCode).toBe(409);
         expect((await update('verified', 1)).statusCode).toBe(200);
         expect((await update('closed', 1)).statusCode).toBe(409);
@@ -151,12 +126,12 @@ describe('knowledge operations and product boundaries', () => {
     it('unifies workspace counts and exposes real capability flags', async () => {
         const r = await app.inject({ url: '/api/v1/workspace', headers: bearer(admin) });
         expect(r.statusCode).toBe(200);
-        expect(r.json().data.pending).toEqual({ memories: 0, documents: 0, skills: 0 });
+        expect(r.json().data.pending).toEqual({ documents: 0, skills: 0 });
         const caps = await app.inject({ url: '/api/v1/docs/capabilities', headers: bearer(admin) });
         expect(caps.json().data.types.some((t: any) => t.sourceType === 'txt' && t.available)).toBe(true);
         expect((await app.inject({ url: '/api/v1/notifications', headers: bearer(alice) })).statusCode).toBe(200);
         memory('contribution',org());
-        const quality=await app.inject({url:'/api/v1/admin/quality/overview',headers:bearer(admin)});expect(quality.statusCode).toBe(200);expect(quality.json().data.contributions[0]).toMatchObject({displayName:'alice',memories:1});
+        const quality=await app.inject({url:'/api/v1/admin/quality/overview',headers:bearer(admin)});expect(quality.statusCode).toBe(200);expect(quality.json().data.contributions[0]).toBeUndefined();
     });
 });
 describe('full backup recovery', () => {

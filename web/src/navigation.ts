@@ -11,7 +11,6 @@ export const navigation = [
     key: 'knowledge', label: '知识资产', icon: FileTextOutlined,
     pages: [
       { path: '/documents', title: '文档库', description: '管理共享文档、索引状态与版本。' },
-      { path: '/memories', title: '组织经验', description: '维护已共享的经验、适用范围与时效。' },
       { path: '/skills', title: '技能库', description: '查看技能版本与安全检查结果，管理分发策略。' },
     ],
   },

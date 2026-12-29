@@ -5,7 +5,7 @@ import { findDocumentFolder, folderBreadcrumbs, importDocumentFolders } from '..
 import { loadManagementContext, canPublishDocument, loadAccessContext, type AccessContext } from '../auth/scopes.js'
 import { fail, ok } from '../reply.js'
 
-const resources = ['memories', 'documents', 'skills', 'memory-submissions', 'document-submissions', 'skill-submissions'] as const
+const resources = ['documents', 'skills', 'document-submissions', 'skill-submissions'] as const
 type Resource = typeof resources[number]
 const Query = z.object({
   resource: z.enum([...resources, 'summary']),
@@ -27,16 +27,6 @@ const degradedDocument = "d.status='ready' AND d.fts_status='ready' AND d.vector
 function source(resource: Resource, ctx: AccessContext): Source {
   const visible = (column: string) => `${column} IN (${ctx.scopeIds.map(() => '?').join(',') || 'NULL'})`
   const shared = 'JOIN v_effective_scopes s ON s.id = '
-  if (resource === 'memories') return {
-    select: `m.id,m.kind,m.content,m.rationale,m.evidence,m.confidence,m.valid_until AS validUntil,
-      m.workspace_ref AS workspaceRef,m.outcome,m.trust,m.status,m.updated_at AS updatedAt,
-      s.id AS scopeId,s.kind AS scopeKind,s.name AS scopeName,u.display_name AS authorName`,
-    from: `org_memories m ${shared}m.scope_id LEFT JOIN users u ON u.id=m.author_id`,
-    where: [visible('m.scope_id'), 'm.sensitivity<=?', "m.status='active'"], params: [...ctx.scopeIds,ctx.clearance],
-    scope:'m.scope_id', search:"m.content || ' ' || COALESCE(m.rationale,'') || ' ' || COALESCE(m.outcome,'') || ' ' || COALESCE(m.workspace_ref,'')",
-    order:'m.hit_count DESC,m.updated_at DESC,m.id',
-    filters:Object.fromEntries(['fact','decision','convention','pitfall','howto'].map(kind=>[kind,`m.kind='${kind}'`]))
-  }
   if (resource === 'documents') return {
     select:`d.id,d.title,f.folder_id AS folderId,d.source_type AS sourceType,d.status,d.fail_reason AS failReason,d.byte_size AS byteSize,
       d.fts_status AS ftsStatus,d.vector_status AS vectorStatus,
@@ -66,12 +56,6 @@ function source(resource: Resource, ctx: AccessContext): Source {
     pending:scan?`(${state}='pending' OR ${scan} IN ('queued','scanning'))`:`${state}='pending'`,
     approved:`${state}='approved'`,rejected:`${state}='rejected'`,withdrawn:`${state}='withdrawn'`
   })
-  if(resource==='memory-submissions') return {
-    select:`p.id,p.payload_type AS payloadType,p.payload,p.source,p.state,p.review_note AS reviewNote,
-      p.created_at AS createdAt,s.id AS scopeId,s.name AS scopeName,s.kind AS scopeKind`,
-    from:`promotions p ${shared}p.target_scope`,where:['p.submitter_id=?',"p.payload_type='memory'"],params:[ctx.userId],
-    scope:'p.target_scope',search:'p.payload',order:'p.created_at DESC,p.id',filters:submissionFilters('p.state')
-  }
   if(resource==='skill-submissions') return {
     select:`sv.id AS submissionId,sf.name,sv.version,sv.state,sv.scan_status AS scanStatus,
       sv.scan_report_json AS scanReportJson,sv.review_note AS reviewNote,sv.created_at AS createdAt,
@@ -94,8 +78,6 @@ function parseJson(value:unknown,fallback:unknown):unknown {
   try{return JSON.parse(value)}catch{return fallback}
 }
 function hydrate(resource:Resource,row:Record<string,unknown>) {
-  if(resource==='memories') return {...row,evidence:parseJson(row.evidence,[]),stale:typeof row.validUntil==='number'&&row.validUntil<Date.now()}
-  if(resource==='memory-submissions')return {...row,payload:parseJson(row.payload,{})}
   if(resource==='skills')return {...row,mandatory:!!row.mandatory,enabled:!!row.enabled,allowPersonalOverride:!!row.allowPersonalOverride}
   if(resource==='documents')return {...row,tags:[]}
   return {...row,scanReport:parseJson(row.scanReportJson,null),scanReportJson:undefined}
@@ -130,10 +112,10 @@ export function registerKnowledgeLibraryRoutes(app:FastifyInstance):void {
       return (db.prepare(`SELECT COUNT(*) AS n FROM ${s.from} WHERE ${s.where.join(' AND ')}`).get(...s.params) as {n:number}).n
     }
     if(query.resource==='summary')return reply.send(ok({
-      memories:count('memories'),documents:count('documents'),documentReady:count('documents','ready'),documentProcessing:count('documents','processing'),documentKeywordOnly:count('documents','keywordOnly'),
+      documents:count('documents'),documentReady:count('documents','ready'),documentProcessing:count('documents','processing'),documentKeywordOnly:count('documents','keywordOnly'),
       documentSemanticPartial:count('documents','semanticPartial'),
       skills:count('skills'),skillInstalled:count('skills','installed'),skillMandatory:count('skills','mandatory'),
-      memoryPending:count('memory-submissions','pending'),documentPending:count('document-submissions','pending'),skillPending:count('skill-submissions','pending')
+      documentPending:count('document-submissions','pending'),skillPending:count('skill-submissions','pending')
     }))
     const s=source(query.resource,ctx)
     const browsing=query.resource==='documents'&&query.folderId!==undefined

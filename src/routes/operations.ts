@@ -55,7 +55,7 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
             return reply.code(400).send(fail(4001, '查询参数错误'));
         const c = (req as AuthedRequest).claims;
         const sql = `SELECT id,'document' AS kind,title,state,review_note AS note,created_at AS createdAt,reviewed_at AS reviewedAt FROM document_submissions WHERE submitter_id=? AND hidden_by_submitter=0
-     UNION ALL SELECT id,'memory' AS kind,substr(json_extract(payload,'$.content'),1,120) AS title,state,review_note AS note,created_at AS createdAt,reviewed_at AS reviewedAt FROM promotions WHERE submitter_id=?
+     UNION ALL SELECT id,'document',json_extract(payload,'$.title'),state,review_note,created_at,reviewed_at FROM promotions WHERE submitter_id=? AND payload_type='document'
      UNION ALL SELECT v.id,'skill' AS kind,f.name AS title,v.state,v.review_note AS note,v.created_at AS createdAt,v.reviewed_at AS reviewedAt FROM skill_versions v JOIN skill_families f ON f.id=v.family_id WHERE v.submitter_id=?`;
         const total = (db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get(c.sub, c.sub, c.sub) as any).n;
         const items = db.prepare(`SELECT * FROM (${sql}) ORDER BY createdAt DESC,id LIMIT ? OFFSET ?`).all(c.sub, c.sub, c.sub, p.data.size, (p.data.page - 1) * p.data.size);
@@ -68,17 +68,18 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
         ctx.scopeIds = (db.prepare("SELECT id FROM v_effective_scopes WHERE kind IN ('org','team')").all() as { id: string }[]).map(s => s.id).filter(id => ctx.scopeIds.includes(id));
         const placeholders = ctx.scopeIds.map(() => '?').join(',') || "''";
         const stats = db.prepare(`SELECT COUNT(*) AS total,SUM(CASE WHEN d.status='ready' THEN 1 ELSE 0 END) AS ready,SUM(CASE WHEN d.status='failed' THEN 1 ELSE 0 END) AS failed FROM documents d WHERE d.scope_id IN (${placeholders}) AND d.sensitivity<=? AND (d.family_id IS NULL OR d.id=(SELECT current_document_id FROM document_families f WHERE f.id=d.family_id))`).get(...ctx.scopeIds, ctx.clearance) as any;
-        const memories = db.prepare(`SELECT COUNT(*) AS total,SUM(CASE WHEN valid_until<? THEN 1 ELSE 0 END) AS expired FROM org_memories WHERE status='active' AND scope_id IN (${placeholders}) AND sensitivity<=?`).get(Date.now(), ...ctx.scopeIds, ctx.clearance);
         const pending = {
-            memories: (db.prepare(`SELECT COUNT(*) AS n FROM promotions WHERE state='pending' AND target_scope IN (${placeholders})`).get(...ctx.scopeIds) as any).n,
-            documents: (db.prepare(`SELECT COUNT(*) AS n FROM document_submissions WHERE state='pending' AND target_scope IN (${placeholders}) AND sensitivity<=?`).get(...ctx.scopeIds, ctx.clearance) as any).n,
+            documents: (db.prepare(`SELECT COUNT(*) AS n FROM (
+              SELECT target_scope,sensitivity,state FROM document_submissions
+              UNION ALL SELECT target_scope,0,state FROM promotions WHERE payload_type='document'
+            ) WHERE state='pending' AND target_scope IN (${placeholders}) AND sensitivity<=?`).get(...ctx.scopeIds, ctx.clearance) as any).n,
             skills: (db.prepare(`SELECT COUNT(*) AS n FROM skill_versions v JOIN skill_families f ON f.id=v.family_id WHERE v.state='pending' AND f.scope_id IN (${placeholders})`).get(...ctx.scopeIds) as any).n
         };
         const recent = db.prepare(`SELECT d.id,d.title,d.status,d.updated_at AS updatedAt FROM documents d WHERE d.scope_id IN (${placeholders}) AND d.sensitivity<=? AND d.status!='archived' AND (d.family_id IS NULL OR d.id=(SELECT current_document_id FROM document_families f WHERE f.id=d.family_id)) ORDER BY d.updated_at DESC LIMIT 6`).all(...ctx.scopeIds, ctx.clearance);
         const safetyCounts = (condition: string) => (db.prepare(`SELECT COUNT(*) AS n FROM (
           SELECT target_scope AS scope_id,sensitivity,state,scan_status FROM document_submissions
           UNION ALL SELECT f.scope_id,0,v.state,v.scan_status FROM skill_versions v JOIN skill_families f ON f.id=v.family_id
-          UNION ALL SELECT target_scope,COALESCE(json_extract(payload,'$.sensitivity'),0),state,scan_status FROM promotions
+          UNION ALL SELECT target_scope,COALESCE(json_extract(payload,'$.sensitivity'),0),state,scan_status FROM promotions WHERE payload_type='document'
         ) WHERE scope_id IN (${placeholders}) AND sensitivity<=? AND ${condition}`).get(...ctx.scopeIds,ctx.clearance) as any).n;
         const operations = {
             safetyPending: safetyCounts("state='pending'"),
@@ -93,7 +94,7 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
         const quality = knowledgeSummary(db, ctx, updatedAt);
         const model=db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(outcome='succeeded'),0) AS successful,COALESCE(SUM(total_tokens),0) AS tokens FROM model_calls WHERE started_at>=?`).get(Date.now()-86400000);
         const connection=lastCheck(db, 'chat');
-        return reply.send(ok({ documents: stats, memories, pending, recent, operations, quality, model:{...(model as any),connection},coverage:deviceCoverage(listDevices(db)), updatedAt }));
+        return reply.send(ok({ documents: stats, pending, recent, operations, quality, model:{...(model as any),connection},coverage:deviceCoverage(listDevices(db)), updatedAt }));
     });
     }
     app.get('/api/v1/admin/jobs', reviewer, async (req, reply) => {
@@ -173,7 +174,7 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
         return reply.send(ok({ id }));
     });
     app.patch('/api/v1/admin/maintenance/:id', admin, async (req, reply) => {
-        const p = z.object({ version: z.number().int(), state: z.enum(['open', 'working', 'verified', 'closed']), note: z.string().max(4000), resultAssetId: z.string().nullable().optional(), resultAssetKind:z.enum(['document','memory','skill']).nullable().optional(),verificationNote:z.string().trim().min(5).max(4000).optional(), ownerId: z.string().nullable().optional() }).safeParse(req.body);
+        const p = z.object({ version: z.number().int(), state: z.enum(['open', 'working', 'verified', 'closed']), note: z.string().max(4000), resultAssetId: z.string().nullable().optional(), resultAssetKind:z.enum(['document','skill']).nullable().optional(),verificationNote:z.string().trim().min(5).max(4000).optional(), ownerId: z.string().nullable().optional() }).safeParse(req.body);
         if (!p.success)
             return reply.code(400).send(fail(4001, '任务参数错误'));
         const { id } = req.params as {
@@ -251,8 +252,9 @@ export function registerOperationsRoutes(app: FastifyInstance): void {
         const entries: any[] = [];
         const own = db.prepare(`SELECT id,title AS label,state,review_note AS note,COALESCE(reviewed_at,created_at) AS at FROM document_submissions WHERE submitter_id=? AND state IN ('approved','rejected','scan_failed','ingest_failed') ORDER BY at DESC LIMIT 50`).all(claims.sub) as any[];
         own.forEach(r => entries.push({ id: `doc-${r.id}-${r.state}`, title: `文档「${r.label}」${r.state === 'approved' ? '已通过' : '需要处理'}`, description: r.note ?? '', at: r.at, path: claims.role === 'member' ? '/submissions' : '/documents' }));
-        const promotions = db.prepare("SELECT id,state,review_note AS note,COALESCE(reviewed_at,created_at) AS at FROM promotions WHERE submitter_id=? AND state IN ('approved','rejected') ORDER BY at DESC LIMIT 50").all(claims.sub) as any[];
-        promotions.forEach(r => entries.push({ id: `memory-${r.id}-${r.state}`, title: `经验提交${r.state === 'approved' ? '已通过' : '安全检查未通过'}`, description: r.note ?? '', at: r.at, path: claims.role === 'member' ? '/submissions' : '/memories' }));
+        const promotedDocs = db.prepare(`SELECT id,json_extract(payload,'$.title') AS title,state,review_note AS note,COALESCE(reviewed_at,created_at) AS at
+          FROM promotions WHERE submitter_id=? AND payload_type='document' AND state IN ('approved','rejected') ORDER BY at DESC LIMIT 50`).all(claims.sub) as any[];
+        promotedDocs.forEach(r => entries.push({ id: `promotion-${r.id}-${r.state}`, title: `文档「${r.title}」${r.state === 'approved' ? '已通过' : '需要处理'}`, description: r.note ?? '', at: r.at, path: claims.role === 'member' ? '/submissions' : '/documents' }));
         if (claims.role !== 'member') {
             const n = (db.prepare(`SELECT COUNT(*) AS n FROM document_submissions WHERE state='pending' AND target_scope IN (${marks}) AND sensitivity<=?`).get(...args, ctx.clearance) as any).n;
             if (n)

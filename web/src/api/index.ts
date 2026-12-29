@@ -9,7 +9,6 @@ import type {
   DocListResult,
   DocumentItem,
   IngestStatus,
-  OrgMemory,
   ModelConfig,
   ModelTarget,
   AuditLog,
@@ -179,28 +178,6 @@ export const getEnterprisePolicy = (): Promise<EnterprisePolicy> =>
 export const updateEnterprisePolicy = (
   policy: Omit<EnterprisePolicy, 'version' | 'updatedAt'>,
 ): Promise<EnterprisePolicy> => client.put('/api/v1/admin/enterprise-policy', policy)
-
-// ── 组织记忆 ──────────────────────────────────────────────────────────────
-export const listMemories = (params: {
-  kind?: string
-  scope?: string
-  status?: string
-  q?: string
-}): Promise<OrgMemory[]> => client.get('/api/v1/memories', { params })
-
-export const patchMemory = (
-  id: string,
-  body: {
-    content?: string
-    rationale?: string | null
-    confidence?: number
-    validUntil?: number | null
-    status?: string
-  },
-): Promise<unknown> => client.patch(`/api/v1/memories/${id}`, body)
-
-export const retireMemory = (id: string): Promise<unknown> =>
-  client.delete(`/api/v1/memories/${id}`)
 
 // ── 模型配置 ────────────────────────────────────────────────────────────
 export const getModelConfig = (): Promise<ModelConfig> => client.get('/api/v1/model-config')

@@ -111,29 +111,6 @@ export interface IngestStatus {
 
 export type MemoryKind = 'fact' | 'decision' | 'convention' | 'pitfall' | 'howto'
 
-export interface OrgMemory {
-  id: string
-  kind: MemoryKind
-  content: string
-  rationale: string | null
-  trust?: 'reported' | 'reviewed' | 'verified'
-  evidence?: Array<{type:string;id:string;loc?:string}>
-  outcome?: string | null
-  sourceTaskId?: string | null
-  workspaceRef?: string | null
-  validFrom?: number | null
-  confidence: number
-  hitCount: number
-  validUntil: number | null
-  status: 'active' | 'superseded' | 'retired'
-  createdAt: number
-  updatedAt: number
-  scopeId: string
-  scopeKind: ScopeKind
-  scopeName: string
-  authorName: string | null
-}
-
 export type PromotionState = 'pending' | 'approved' | 'rejected' | 'withdrawn'
 export type PromotionSource = 'meeting' | 'qa' | 'task' | 'manual'
 

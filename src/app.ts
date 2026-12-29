@@ -26,7 +26,6 @@ import { registerModelConfigRoutes } from './routes/model-config.js'
 import { registerAdminRoutes } from './routes/admin.js'
 import { registerDocsRoutes } from './routes/docs.js'
 import { registerPromotionRoutes } from './routes/promotions.js'
-import { registerMemoryRoutes } from './routes/memories.js'
 import { registerLlmRoutes } from './routes/llm.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { registerQualityRoutes } from './routes/quality.js'
@@ -266,7 +265,6 @@ export function buildApp(opts: BuildOptions): FastifyInstance {
   registerOrganizationExpertRoutes(app)
   registerKnowledgeLibraryRoutes(app)
   registerPromotionRoutes(app)
-  registerMemoryRoutes(app)
   registerLlmRoutes(app)
   registerGatewayAdminRoutes(app)
   registerOperationsRoutes(app)

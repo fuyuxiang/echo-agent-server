@@ -147,7 +147,7 @@ describe('team project ownership, grounded handoff and live scope authorization'
   const docId=uploaded.json().data.docId
   await request('a','POST',`${base}/members`,{username:'orgadmin',role:'viewer'})
   expect((await request('orgadmin','PATCH',`/api/v1/docs/${docId}`,{title:'越权修改'})).statusCode).toBe(403)
-  expect((await request('orgadmin','POST','/api/v1/promotions',{targetScope:p.scopeId,payloadType:'memory',source:'manual',payload:{kind:'decision',content:'越权决策'}})).statusCode).toBe(403)
+  expect((await request('orgadmin','POST','/api/v1/promotions',{targetScope:p.scopeId,payloadType:'document',source:'manual',payload:{title:'项目说明',text:'越权资料'}})).statusCode).toBe(403)
   await request('a','POST',`${base}/members`,{username:'c',role:'viewer'})
   const answer=(await request('c','POST',`${base}/ask`,{question:'接口联调超时是多少？'})).json().data
   expect(answer.citations.some((c:{resourceId:string})=>c.resourceId===docId)).toBe(true)

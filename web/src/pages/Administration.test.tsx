@@ -148,7 +148,7 @@ describe('complete administration journeys',()=>{
  })
  it('keeps only asset libraries in the knowledge menu and removes the verification shortcut',()=>{
   renderPage(<AppLayout/>,'/documents')
-  for (const name of ['文档库','组织经验','技能库']) expect(screen.getByRole('menuitem',{name})).toBeVisible()
+  for (const name of ['文档库','技能库']) expect(screen.getByRole('menuitem',{name})).toBeVisible()
   expect(screen.queryByRole('menuitem',{name:'质量改进'})).not.toBeInTheDocument()
   expect(screen.queryByRole('link',{name:'检索验证'})).not.toBeInTheDocument()
  })

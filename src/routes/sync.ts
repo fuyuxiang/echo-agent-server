@@ -180,39 +180,6 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       chunks: chunkStmt.all(id) as Record<string, unknown>[]
     }))
 
-    const memoryRows = db.prepare(
-      `SELECT m.id, m.kind, m.content, m.confidence, m.updated_at AS updatedAt,
-              m.updated_at AS syncAt, s.kind AS scopeKind
-         FROM org_memories m JOIN v_effective_scopes s ON s.id = m.scope_id
-        WHERE m.scope_id IN (${placeholders}) AND m.status = 'active'
-          AND (m.updated_at > ? OR (m.updated_at = ? AND m.id > ?))
-          AND m.updated_at <= ?
-        ORDER BY m.updated_at, m.id LIMIT ?`
-    ).all(
-      ...ctx.scopeIds,
-      cursor.memories.t, cursor.memories.t, cursor.memories.id,
-      cursor.snapshot, limit + 1
-    ) as Array<Record<string, unknown> & { id: string; syncAt: number }>
-    const memoriesHasMore = memoryRows.length > limit
-    const memoryPage = memoryRows.slice(0, limit)
-    const memories = memoryPage.map(({ syncAt: _syncAt, ...m }) => m)
-
-    const revokedRows = db.prepare(
-      `SELECT m.id, m.updated_at AS syncAt
-         FROM org_memories m
-        WHERE m.scope_id IN (${placeholders})
-          AND m.status IN ('retired','superseded')
-          AND (m.updated_at > ? OR (m.updated_at = ? AND m.id > ?))
-          AND m.updated_at <= ?
-        ORDER BY m.updated_at, m.id LIMIT ?`
-    ).all(
-      ...ctx.scopeIds,
-      cursor.revokedMemories.t, cursor.revokedMemories.t, cursor.revokedMemories.id,
-      cursor.snapshot, limit + 1
-    ) as Array<{ id: string; syncAt: number }>
-    const revokedMemoriesHasMore = revokedRows.length > limit
-    const revokedPage = revokedRows.slice(0, limit)
-
     // Revocations are intentionally complete on every page: permission changes
     // need not modify document timestamps and stale local access is unacceptable.
     const revokedDocs = db.prepare(
@@ -221,12 +188,10 @@ export function registerSyncRoutes(app: FastifyInstance): void {
         ORDER BY id`
     ).all(...ctx.scopeIds, ctx.clearance) as { id: string }[]
 
-    const hasMore = docsHasMore || memoriesHasMore || revokedMemoriesHasMore
+    const hasMore = docsHasMore
     const activeNext: ActiveCursor = {
       ...cursor,
       docs: nextPosition(docsPage.map((d) => ({ id: d.id, syncAt: d.syncAt })), docsHasMore, cursor.snapshot),
-      memories: nextPosition(memoryPage, memoriesHasMore, cursor.snapshot),
-      revokedMemories: nextPosition(revokedPage, revokedMemoriesHasMore, cursor.snapshot)
     }
     const nextCursor = encodeCursor(
       hasMore ? activeNext : { v: 2, since: cursor.snapshot }
@@ -239,17 +204,16 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     ).run(claims.sub, deviceId, nextCursor, now)
 
     const revokedDocIds = revokedDocs.map((r) => r.id)
-    const revokedMemoryIds = revokedPage.map((r) => r.id)
     app.audit(req, 'sync', undefined, {
-      deviceId, docs: docs.length, memories: memories.length,
-      revokedDocs: revokedDocIds.length, revokedMemories: revokedMemoryIds.length
+      deviceId, docs: docs.length,
+      revokedDocs: revokedDocIds.length
     })
     return reply.send(ok({
       nextCursor,
       docs,
-      memories,
+      memories: [],
       revokedDocs: revokedDocIds,
-      revokedMemories: revokedMemoryIds,
+      revokedMemories: [],
       purgeAll: false,
       hasMore
     }))

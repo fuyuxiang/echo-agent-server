@@ -57,9 +57,6 @@ export const rollbackSkill = (id: string, versionId: string, note: string): Prom
 export const reconcile = (id: string, body: unknown): Promise<any> => client.post(`/api/v1/admin/usage/${id}/reconcile`, body);
 export const getDocVersions = (id: string): Promise<any> => client.get(`/api/v1/docs/${id}/versions`);
 export const uploadVersion = (id: string, file: File): Promise<any> => { const form = new FormData(); form.append('file', file); return client.post(`/api/v1/docs/${id}/new-version`, form); };
-export const getConflicts = (): Promise<any[]> => client.get('/api/v1/memories/conflicts');
-export const resolveConflict = (id: string, body: unknown): Promise<any> => client.post(`/api/v1/memories/conflicts/${id}/resolve`, body);
-export const getMemoryVersions = (id: string): Promise<any[]> => client.get(`/api/v1/memories/${id}/versions`);
 export const patchGroup = (id: string, body: unknown): Promise<any> => client.patch(`/api/v1/admin/groups/${id}`, body);
 export const deleteGroup = (id: string): Promise<any> => client.delete(`/api/v1/admin/groups/${id}`);
 export const getConfigHistory = (): Promise<any[]> => client.get('/api/v1/admin/model-config/history');

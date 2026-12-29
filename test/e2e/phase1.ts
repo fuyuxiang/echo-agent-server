@@ -161,56 +161,6 @@ describe('phase1 业务闭环', () => {
     expect(docIds.has(TARGET_PUBLIC_DOC)).toBe(true)
   })
 
-  it('场景 3:用户 B 提交候选知识 → 审核通过 → 用户 A 当日能查到', async () => {
-    await createUser(db, {
-      username: 'u_curator',
-      password: 'curator-password',
-      role: 'curator',
-      clearance: 2
-    })
-
-    const orgScope = db
-      .prepare("SELECT id FROM scopes WHERE kind = 'org'")
-      .get() as { id: string }
-
-    // 用户 B 提交一个 memory 类型的 promotion
-    const bLogin = await loginAs('u_curator', 'curator-password', 'dev-b')
-    const submit = await app.inject({
-      method: 'POST',
-      url: '/api/v1/promotions',
-      headers: { authorization: `Bearer ${bLogin.accessToken}` },
-      payload: {
-        payloadType: 'memory',
-        source: 'meeting',
-        targetScope: orgScope.id,
-        payload: {
-          kind: 'fact',
-          content: '差旅报销标准:一线城市 500 元每晚,其他城市 350 元每晚',
-          rationale: '来自最新差旅管理办法 V3'
-        }
-      }
-    })
-    expect(submit.statusCode).toBe(200)
-    const promoId = submit.json().data.promotionId
-
-    // 审核通过(用 curator 同一身份)
-    const approve = await app.inject({
-      method: 'POST',
-      url: `/api/v1/promotions/${promoId}/approve`,
-      headers: { authorization: `Bearer ${bLogin.accessToken}` },
-      payload: { note: 'ok' }
-    })
-    expect(approve.statusCode).toBe(200)
-    expect(approve.json().data.state).toBe('approved')
-
-    // 用户 A 当日能查到:重新登录 A(场景 2 已移出财务组,但 org 仍可见)
-    const aLogin = await loginAs('u_member_fin', 'test-password', 'dev-a3')
-    const data = await retrieve(aLogin.accessToken, QUERY)
-    const memHit = data.memories.find((m) => m.content.includes('差旅报销标准'))
-    const docHit = data.chunks.find((c) => c.docId === TARGET_PUBLIC_DOC)
-    expect(memHit ?? docHit).toBeTruthy()
-  })
-
   it('场景 4:用户 A 离线(撤回 device 但保留 token)→ 缓存命中最近一次同步', async () => {
     // 用户 A 重新登录,拿一份有效 token
     const aLogin = await loginAs('u_member_fin', 'test-password', 'dev-sync')

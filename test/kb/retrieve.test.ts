@@ -98,7 +98,7 @@ describe('检索链路端到端', () => {
     retriever = new Retriever({ db, cfg, embedder, reranker })
   })
 
-  it('范围类型过滤同时约束经验和文档，并与顶层范围取交集', async () => {
+  it('文档范围类型过滤与顶层范围取交集', async () => {
     const now = Date.now()
     db.prepare("INSERT INTO scopes VALUES ('s_personal','team',NULL,'我的空间')").run()
     db.prepare("INSERT INTO personal_scope_owners(scope_id,user_id) VALUES ('s_personal','u_be')").run()
@@ -108,10 +108,10 @@ describe('检索链路端到端', () => {
     await addDoc(db,{scopeId:'s_personal',title:'发布验收个人流程',text:'发布验收流程需要验证。'})
     await addDoc(db,{scopeId:'s_be',title:'发布验收团队流程',text:'发布验收流程需要验证。'})
     const filtered=await retriever.retrieve('u_be',{query:'发布验收流程',filters:{scopeKinds:['team','org']}})
-    expect(filtered.memories.map(m=>m.id).sort()).toEqual(['m-org','m-team'])
+    expect(filtered.memories).toEqual([])
     expect([...new Set(filtered.chunks.map(c=>c.docTitle))]).toEqual(['发布验收团队流程'])
     const personal=await retriever.retrieve('u_be',{query:'发布验收流程',filters:{scopeKinds:['personal']}})
-    expect(personal.memories.map(m=>m.id)).toEqual(['m-personal'])
+    expect(personal.memories).toEqual([])
     expect([...new Set(personal.chunks.map(c=>c.docTitle))]).toEqual(['发布验收个人流程'])
     const overlap=await retriever.retrieve('u_be',{query:'发布验收流程',scopes:['team'],filters:{scopeKinds:['org']}})
     expect(overlap.memories).toEqual([]);expect(overlap.chunks).toEqual([])
@@ -293,7 +293,7 @@ describe('检索链路端到端', () => {
     expect(res.chunks[0]?.stale).toBe(true)
   })
 
-  it('组织记忆能被检索到', async () => {
+  it('历史组织经验不会被检索', async () => {
     const now = Date.now()
     db.prepare(
       `INSERT INTO org_memories (id,scope_id,kind,content,confidence,status,created_at,updated_at)
@@ -301,22 +301,7 @@ describe('检索链路端到端', () => {
     ).run(now, now)
 
     const res = await retriever.retrieve('u_be', { query: '报销单签字' })
-    expect(res.memories.length).toBeGreaterThan(0)
-    expect(res.memories[0].content).toContain('直属上级')
-  })
-
-  it('组织记忆同样受 scope 限制', async () => {
-    const now = Date.now()
-    db.prepare(
-      `INSERT INTO org_memories (id,scope_id,kind,content,confidence,status,created_at,updated_at)
-       VALUES ('m2','s_fin','convention','财务系统密码每季度轮换一次。',0.9,'active',?,?)`
-    ).run(now, now)
-
-    const outsider = await retriever.retrieve('u_be', { query: '财务系统密码' })
-    expect(outsider.memories).toHaveLength(0)
-
-    const insider = await retriever.retrieve('u_fin', { query: '财务系统密码' })
-    expect(insider.memories.length).toBeGreaterThan(0)
+    expect(res.memories).toEqual([])
   })
 
   it('diagnostics 反映两路召回与精排耗时', async () => {

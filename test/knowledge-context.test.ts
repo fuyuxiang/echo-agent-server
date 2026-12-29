@@ -74,7 +74,7 @@ afterEach(async () => {
 })
 
 describe('任务上下文与效果反馈闭环', () => {
-  it('返回可执行的组织经验并记录检索轨迹', async () => {
+  it('历史经验不参与任务上下文，检索轨迹可用于反馈', async () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/v1/knowledge/context',
@@ -91,12 +91,11 @@ describe('任务上下文与效果反馈闭环', () => {
     expect(response.statusCode).toBe(200)
     const data = response.json().data
     expect(data.traceId).toMatch(/^[0-9a-f-]{36}$/)
-    expect(data.sufficient).toBe(true)
-    expect(data.memories.some((memory: { id: string }) => memory.id === 'memory-release-runbook')).toBe(true)
-    expect(data.memories.some((memory: { id: string }) => memory.id === 'memory-other-workspace')).toBe(false)
-    expect(data.memories.some((memory: { id: string }) => memory.id === 'memory-weak-overlap')).toBe(false)
-    expect(data.runbooks).toHaveLength(1)
-    expect(data.runbooks[0].workspaceRef).toBe('github.com/acme/payments')
+    expect(data.sufficient).toBe(false)
+    expect(data.memories).toEqual([])
+    expect(data.runbooks).toEqual([])
+    expect(data.rules).toEqual([])
+    expect(data.gotchas).toEqual([])
     const stored = db.prepare(
       "SELECT task_id AS taskId, session_id AS sessionId, workspace_ref AS workspaceRef FROM knowledge_usage_events WHERE trace_id=? AND action='context'"
     ).get(data.traceId) as { taskId: string; sessionId: string; workspaceRef: string }
@@ -132,7 +131,6 @@ describe('任务上下文与效果反馈闭环', () => {
         traceId,
         action: 'apply',
         outcome: 'applied',
-        resultIds: ['memory-release-runbook'],
         feedback: '已按手册完成备份与回滚演练'
       }
     })
@@ -145,7 +143,7 @@ describe('任务上下文与效果反馈闭环', () => {
     const normalized = db.prepare(
       "SELECT result_kind AS resultKind, outcome FROM knowledge_result_feedback WHERE trace_id=?"
     ).all(traceId) as Array<{ resultKind: string; outcome: string }>
-    expect(normalized).toContainEqual({ resultKind: 'memory', outcome: 'applied' })
+    expect(normalized).toEqual([])
 
     const forged = await app.inject({
       method: 'POST',
@@ -155,7 +153,7 @@ describe('任务上下文与效果反馈闭环', () => {
         traceId,
         action: 'feedback',
         outcome: 'helpful',
-        resultIds: ['memory-not-served']
+        resultIds: ['memory-release-runbook']
       }
     })
     expect(forged.statusCode).toBe(400)

@@ -101,7 +101,6 @@ const MAX_EVIDENCE_PER_DOC = 4
  * 48 个 chunk 全部塞给生成模型，导致关键证据被长上下文淹没。 */
 function mergeRetrievals(results: RetrieveResponse[]): RetrieveResponse {
   const chunks = new Map<string, { chunk: RetrievedChunk; fusedScore: number }>()
-  const memories = new Map<string, RetrieveResponse['memories'][number]>()
   for (const result of results) {
     result.chunks.forEach((chunk, index) => {
       const prior = chunks.get(chunk.chunkId)
@@ -113,7 +112,6 @@ function mergeRetrievals(results: RetrieveResponse[]): RetrieveResponse {
         if (chunk.score > prior.chunk.score) prior.chunk = chunk
       }
     })
-    for (const memory of result.memories) memories.set(memory.id, memory)
   }
   const counts = new Map<string, number>()
   const selected: RetrievedChunk[] = []
@@ -138,7 +136,7 @@ function mergeRetrievals(results: RetrieveResponse[]): RetrieveResponse {
   }
   return {
     chunks: selected,
-    memories: [...memories.values()],
+    memories: [],
     suggestAsk: [...suggested.values()].slice(0, 3),
     diagnostics: results.length > 0 ? {
       bm25Hits: results.reduce((sum, result) => sum + result.diagnostics.bm25Hits, 0),

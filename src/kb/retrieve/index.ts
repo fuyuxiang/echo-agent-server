@@ -7,7 +7,6 @@ import { loadAccessContext, type AccessContext } from '../../auth/scopes.js'
 import {
   bm25Search,
   vectorSearch,
-  searchMemories,
   RECALL_LIMIT,
   type Candidate,
   type MemoryHit,
@@ -229,11 +228,10 @@ export class Retriever {
       diverse.slice(0, limit),
       req.tokenBudget ?? DEFAULT_TOKEN_BUDGET
     )
-    const memories = searchMemories(this.deps.db, req.query, ctx, 5, req.workspaceRef)
 
     const response: RetrieveResponse = {
       chunks,
-      memories,
+      memories: [],
       diagnostics: {
         bm25Hits: bm25Total,
         vecHits: vecTotal,
@@ -246,7 +244,7 @@ export class Retriever {
     }
 
     // 无结果时给出"该问谁",这比一句"没找到"有用得多。
-    if (chunks.length === 0 && memories.length === 0) {
+    if (chunks.length === 0) {
       response.suggestAsk = this.suggestAsk(req.query, ctx)
     }
     return response

@@ -80,9 +80,9 @@ export function registerAdministrationRoutes(app: FastifyInstance) {
     if(!asset)return reply.code(400).send(fail(4001,'关联知识不存在、不可见或尚未发布'))
     if(asset.kind==='skill')return reply.code(409).send(fail(4091,'技能须在客户端执行验证，请在维护任务中记录实际执行过程与结果'))
     const result=await app.deps.retriever.retrieve(c.sub,{query:task.question,limit:20,scopes:['org','team']})
-    const matched=asset.kind==='document'?result.chunks.some(x=>x.docId===asset.id):result.memories.some(x=>x.id===asset.id)
+    const matched=result.chunks.some(x=>x.docId===asset.id)
     const verification={method:'retrieval',matched,at:Date.now(),assetId:asset.id,assetKind:asset.kind,assetTitle:asset.title,
-      chunks:result.chunks.length,memories:result.memories.length,diagnostics:result.diagnostics,actorId:c.sub}
+      chunks:result.chunks.length,diagnostics:result.diagnostics,actorId:c.sub}
     const changed=db.prepare(`UPDATE maintenance_tasks SET verification_json=?,result_asset_id=?,result_asset_kind=?,updated_at=?,version=version+1
       WHERE id=? AND version=? AND state!='closed'`).run(JSON.stringify(verification),asset.id,asset.kind,Date.now(),id,p.data.version)
     if(!changed.changes)return reply.code(409).send(fail(4091,'复测期间任务发生变化，请刷新后重试'))

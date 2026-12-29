@@ -28,8 +28,6 @@ beforeEach(async()=>{
 })
 afterEach(async()=>{await app.close();db.close();rmSync(directory,{recursive:true,force:true})})
 const get=(resource:string,params:Record<string,string|number>={})=>app.inject({method:'GET',url:'/api/v1/knowledge/library?'+new URLSearchParams({resource,...Object.fromEntries(Object.entries(params).map(([k,v])=>[k,String(v)]))}),headers:{authorization:`Bearer ${token}`}})
-function memory(id:string,content=id,target=scope,sensitivity=0){db.prepare("INSERT INTO org_memories(id,scope_id,kind,content,author_id,sensitivity,created_at,updated_at) VALUES (?,?,'howto',?,?,?,?,1)").run(id,target,content,userId,sensitivity,1)}
-function promotion(id:string,owner=userId){db.prepare("INSERT INTO promotions(id,submitter_id,target_scope,payload_type,payload,source,state,created_at) VALUES (?,?,?,'memory',?,'manual','pending',1)").run(id,owner,scope,JSON.stringify({kind:'howto',content:id}))}
 function skill(id:string,mandatory=false,owner=userId){
  db.prepare("INSERT INTO skill_families(id,scope_id,slug,name,description,owner_id,mandatory,created_at,updated_at) VALUES (?,?,?,?,?,?,?,1,1)").run(id,scope,id,id,'发布校验',owner,mandatory?1:0)
  db.prepare("INSERT INTO skill_versions(id,family_id,version,package_key,content_hash,package_bytes,manifest_json,signature,state,submitter_id,created_at) VALUES (?,?,'1.0.0','unused','hash',1,'{}','unused','approved',?,1)").run('v-'+id,id,owner)
@@ -42,42 +40,23 @@ function document(id:string,status='ready'){
 }
 
 describe('组织资源工作区分页与权限',()=>{
- it('经验超过旧接口200条上限后仍可分页和全量搜索，排序稳定',async()=>{
-   for(let i=0;i<245;i++)memory(`m-${String(i).padStart(3,'0')}`,i===244?'末页唯一经验':'发布校验')
-   const first=(await get('memories')).json().data
-   const next=(await get('memories',{page:2})).json().data
-   expect(first.total).toBe(245);expect(first.items).toHaveLength(20)
-   expect(new Set([...first.items,...next.items].map((item:{id:string})=>item.id)).size).toBe(40)
-   expect((await get('memories',{page:13})).json().data.items).toHaveLength(5)
-   expect((await get('memories',{q:'末页唯一'})).json().data).toMatchObject({total:1,items:[{id:'m-244'}]})
+ it('组织经验和经验提交查询已下线',async()=>{
+   expect((await get('memories')).statusCode).toBe(400)
+   expect((await get('memory-submissions')).statusCode).toBe(400)
    const old=await app.inject({url:'/api/v1/memories',headers:{authorization:`Bearer ${token}`}})
-   expect(old.json().data).toHaveLength(200)
+   expect(old.statusCode).toBe(404)
+   expect((await get('summary')).json().data).not.toHaveProperty('memories')
  })
- it('搜索将SQL通配符视为普通文字，并支持范围与类型组合',async()=>{
-   memory('literal','包含 50%_done 的经验');memory('ordinary','普通经验')
-   expect((await get('memories',{q:'%_'})).json().data.total).toBe(1)
-   expect((await get('memories',{scopeId:scope,filter:'fact'})).json().data.total).toBe(0)
-   expect((await get('memories',{scopeId:scope,filter:'howto'})).json().data.total).toBe(2)
- })
- it('列表和概览统计同时遵守授权范围和密级',async()=>{
-   db.prepare("INSERT INTO groups(id,name,created_at) VALUES ('private-group','保密团队',1)").run()
-   db.prepare("INSERT INTO scopes(id,kind,group_id,name) VALUES ('private-scope','team','private-group','保密团队')").run()
-   memory('visible');memory('sensitive','不可见密级',scope,2);memory('private','不可见团队','private-scope')
-   expect((await get('memories')).json().data.total).toBe(1)
-   expect((await get('memories',{scopeId:'private-scope'})).json().data.total).toBe(0)
-   expect((await get('summary')).json().data.memories).toBe(1)
- })
- it('经验、文档、Skill提交历史均可越过100条且不暴露他人提交',async()=>{
+ it('文档、Skill提交历史均可越过100条且不暴露他人提交',async()=>{
    for(let i=0;i<115;i++){
-     promotion(`promotion-${i}`);skill(`skill-${i}`)
+     skill(`skill-${i}`)
      db.prepare("INSERT INTO document_submissions(id,submitter_id,target_scope,title,source_type,storage_key,content_hash,state,created_at) VALUES (?,?,?,?,'md','unused','hash','pending',1)").run(`doc-sub-${i}`,userId,scope,`报告${i}`)
    }
-   promotion('others-promotion',otherId);skill('others-skill',false,otherId)
-   for(const resource of ['memory-submissions','document-submissions','skill-submissions']){
+   skill('others-skill',false,otherId)
+   for(const resource of ['document-submissions','skill-submissions']){
      const response=await get(resource,{page:6});expect(response.statusCode).toBe(200)
      expect(response.json().data.total).toBe(115);expect(response.json().data.items).toHaveLength(15)
    }
-   expect((await get('memory-submissions',{q:'promotion-114'})).json().data.total).toBe(1)
  })
  it('技能安装筛选包含组织必装，并返回正确布尔状态',async()=>{
    skill('mandatory',true);skill('optional');skill('installed')

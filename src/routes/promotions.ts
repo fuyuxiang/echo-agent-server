@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { ok, fail } from '../reply.js'
 import { requireCurator, type AuthedRequest } from '../auth/jwt.js'
 import { loadAccessContext, loadManagementContext, canAccessScope } from '../auth/scopes.js'
-import { MemoryPayload, DocumentPayload } from '../operations/publication-payloads.js'
+import { DocumentPayload } from '../operations/publication-payloads.js'
 import { processPublication } from '../operations/automatic-publication.js'
 
 /** Members explicitly share knowledge; technical safety checks publish it automatically.
@@ -12,7 +12,7 @@ import { processPublication } from '../operations/automatic-publication.js'
  */
 
 const CreateSchema = z.object({
-  payloadType: z.enum(['document', 'memory']),
+  payloadType: z.literal('document'),
   payload: z.unknown(),
   source: z.enum(['meeting', 'qa', 'task', 'manual']),
   targetScope: z.string().min(1)
@@ -25,7 +25,7 @@ const ReviewSchema = z.object({
 })
 
 export function registerPromotionRoutes(app: FastifyInstance): void {
-  const { db, storage, cfg } = app.deps
+  const { db } = app.deps
 
   app.post('/api/v1/promotions', { preHandler: app.authenticate }, async (req, reply) => {
     const parsed = CreateSchema.safeParse(req.body ?? {})
@@ -41,29 +41,10 @@ export function registerPromotionRoutes(app: FastifyInstance): void {
       return reply.code(403).send(fail(4033, '无权向该范围提交知识'))
     }
 
-    const shape = payloadType === 'memory' ? MemoryPayload : DocumentPayload
-    const body = shape.safeParse(payload)
+    const body = DocumentPayload.safeParse(payload)
     if (!body.success) {
       return reply.code(400).send(fail(4002, `内容格式错误: ${body.error.issues[0]?.message}`))
     }
-    if (payloadType === 'memory') {
-      const memory = body.data as z.infer<typeof MemoryPayload>
-      if (memory.sensitivity > ctx.clearance) {
-        return reply.code(403).send(fail(4034, '不能提交高于自身密级的组织记忆'))
-      }
-      if (memory.validFrom && memory.validUntil && memory.validFrom > memory.validUntil) {
-        return reply.code(400).send(fail(4003, 'validFrom 不能晚于 validUntil'))
-      }
-      if (memory.supersedesId) {
-        const prior = db.prepare(
-          'SELECT scope_id AS scopeId,author_id AS authorId FROM org_memories WHERE id=?'
-        ).get(memory.supersedesId) as { scopeId: string; authorId: string } | undefined
-        if (!prior || prior.scopeId !== targetScope || !canAccessScope(ctx, prior.scopeId) || (claims.role === 'member' && prior.authorId !== claims.sub)) {
-          return reply.code(400).send(fail(4004, '被替代记忆不存在或不在目标范围'))
-        }
-      }
-    }
-
     const id = randomUUID()
     db.prepare(
       `INSERT INTO promotions (id, submitter_id, target_scope, payload_type, payload,
@@ -101,7 +82,7 @@ export function registerPromotionRoutes(app: FastifyInstance): void {
            FROM promotions p
            JOIN v_effective_scopes s ON s.id = p.target_scope
            LEFT JOIN users r ON r.id = p.reviewer_id
-          WHERE p.submitter_id = ?
+          WHERE p.submitter_id = ? AND p.payload_type = 'document'
           ORDER BY p.created_at DESC
           LIMIT 100`
       )
@@ -119,7 +100,7 @@ export function registerPromotionRoutes(app: FastifyInstance): void {
       const claims = (req as AuthedRequest).claims
       const ctx = loadManagementContext(db, claims.sub, claims.role)
 
-      const where = ['p.state = ?',"COALESCE(json_extract(p.payload,'$.sensitivity'),0)<=?"]
+      const where = ["p.payload_type = 'document'", 'p.state = ?',"COALESCE(json_extract(p.payload,'$.sensitivity'),0)<=?"]
       const params: unknown[] = [state,ctx.clearance]
       {
         if (ctx.scopeIds.length === 0) return reply.send(ok([]))
@@ -163,14 +144,14 @@ export function registerPromotionRoutes(app: FastifyInstance): void {
         .prepare(
           `SELECT id, submitter_id AS submitterId, target_scope AS targetScope,
                   payload_type AS payloadType, payload, source, state
-             FROM promotions WHERE id = ?`
+             FROM promotions WHERE id = ? AND payload_type = 'document'`
         )
         .get(id) as
         | {
             id: string
             submitterId: string
             targetScope: string
-            payloadType: 'document' | 'memory'
+            payloadType: 'document'
             payload: string
             source: string
             state: string
@@ -205,7 +186,7 @@ export function registerPromotionRoutes(app: FastifyInstance): void {
       const ctx = loadManagementContext(db, claims.sub, claims.role)
 
       const promo = db
-        .prepare('SELECT target_scope AS targetScope, state FROM promotions WHERE id = ?')
+        .prepare("SELECT target_scope AS targetScope, state FROM promotions WHERE id = ? AND payload_type = 'document'")
         .get(id) as { targetScope: string; state: string } | undefined
       if (!promo) return reply.code(404).send(fail(4041, '记录不存在'))
       if (promo.state !== 'pending') {
@@ -234,7 +215,7 @@ export function registerPromotionRoutes(app: FastifyInstance): void {
       const claims = (req as AuthedRequest).claims
       const info = db
         .prepare(
-          "UPDATE promotions SET state='withdrawn', reviewed_at=? WHERE id=? AND submitter_id=? AND state='pending'"
+          "UPDATE promotions SET state='withdrawn', reviewed_at=? WHERE id=? AND submitter_id=? AND state='pending' AND payload_type='document'"
         )
         .run(Date.now(), id, claims.sub)
       if (info.changes === 0) {

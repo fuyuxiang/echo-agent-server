@@ -109,13 +109,11 @@ export function registerQualityRoutes(app: FastifyInstance): void {
 
       const contributions=db.prepare(`WITH doc_counts AS (
         SELECT d.owner_id AS userId,COUNT(*) AS documents FROM documents d JOIN document_families f ON f.current_document_id=d.id JOIN v_effective_scopes s ON s.id=d.scope_id WHERE ${visibleDocs} AND d.status='ready' AND f.state='active' AND s.kind!='personal' GROUP BY d.owner_id
-      ), memory_counts AS (
-        SELECT m.author_id AS userId,COUNT(*) AS memories FROM org_memories m JOIN v_effective_scopes s ON s.id=m.scope_id WHERE m.scope_id IN (${marks}) AND m.sensitivity<=? AND m.status='active' AND (m.valid_until IS NULL OR m.valid_until>?) AND s.kind!='personal' GROUP BY m.author_id
       ), skill_counts AS (
         SELECT f.owner_id AS userId,COUNT(*) AS skills FROM skill_families f JOIN v_effective_scopes s ON s.id=f.scope_id WHERE f.scope_id IN (${marks}) AND f.state='active' AND EXISTS(SELECT 1 FROM skill_versions v WHERE v.id=f.current_version_id AND v.state='published') AND s.kind!='personal' GROUP BY f.owner_id
       ), reuse AS (
         SELECT f.owner_id AS userId,COUNT(DISTINCT q.id||':'||f.id) AS citations FROM qa_events q,json_each(q.cited_chunks) cited JOIN chunks c ON c.id=cited.value JOIN documents d ON d.id=c.doc_id JOIN document_families f ON f.id=d.family_id JOIN v_effective_scopes s ON s.id=f.scope_id WHERE q.created_at>=? AND ${visibleDocs} AND s.kind!='personal' GROUP BY f.owner_id
-      ) SELECT u.id,u.display_name AS displayName,u.deleted_at IS NOT NULL AS userDeleted,COALESCE(d.documents,0) AS documents,COALESCE(m.memories,0) AS memories,COALESCE(s.skills,0) AS skills,COALESCE(r.citations,0) AS citations FROM users u LEFT JOIN doc_counts d ON d.userId=u.id LEFT JOIN memory_counts m ON m.userId=u.id LEFT JOIN skill_counts s ON s.userId=u.id LEFT JOIN reuse r ON r.userId=u.id WHERE COALESCE(d.documents,0)+COALESCE(m.memories,0)+COALESCE(s.skills,0)+COALESCE(r.citations,0)>0 ORDER BY citations DESC,documents+memories+skills DESC LIMIT 100`).all(...visibleArgs,...visibleArgs,Date.now(),...shared,since,...visibleArgs)
+      ) SELECT u.id,u.display_name AS displayName,u.deleted_at IS NOT NULL AS userDeleted,COALESCE(d.documents,0) AS documents,COALESCE(s.skills,0) AS skills,COALESCE(r.citations,0) AS citations FROM users u LEFT JOIN doc_counts d ON d.userId=u.id LEFT JOIN skill_counts s ON s.userId=u.id LEFT JOIN reuse r ON r.userId=u.id WHERE COALESCE(d.documents,0)+COALESCE(s.skills,0)+COALESCE(r.citations,0)>0 ORDER BY citations DESC,documents+skills DESC LIMIT 100`).all(...visibleArgs,...shared,since,...visibleArgs)
       return reply.send(
         ok({
           sample: { questions:total,feedback:(totals.helpful??0)+(totals.negative??0),limited:total<20,firstObservedAt:(db.prepare('SELECT MIN(created_at) AS n FROM qa_events').get() as any).n??null },

@@ -5,7 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import client from '../api/client'
 import ScanReport from '../components/ScanReport'
 import { fmtTime } from '../utils/format'
-const kinds:Record<string,string>={document:'文档',skill:'技能',promotion:'经验与文本知识'}
+const kinds:Record<string,string>={document:'文档',skill:'技能',promotion:'文本知识'}
 const statuses:Record<string,string>={queued:'排队中',scanning:'检查中',passed:'通过',failed:'未通过',unknown:'历史记录'}
 export default function SecurityChecks({defaultKind,assetId}:{defaultKind?:string,assetId?:string}){
  const [params]=useSearchParams(),[kind,setKind]=useState<string|undefined>(defaultKind),[status,setStatus]=useState<string|undefined>(params.get('status')??undefined),[view,setView]=useState(defaultKind?'all':params.get('view')??'attention'),[page,setPage]=useState(1)
@@ -16,7 +16,7 @@ export default function SecurityChecks({defaultKind,assetId}:{defaultKind?:strin
  useEffect(()=>{if(!data?.summary.processing)return;const timer=setInterval(()=>void load(),5000);return()=>clearInterval(timer)},[data?.summary.processing,load])
  const publication=(r:any)=>r.state==='approved'?'已发布':r.state==='pending'?'自动处理中':r.state==='rejected'?'已阻止发布':r.state==='withdrawn'?'已撤回':'已停用'
  const dispositionLabel=(r:any)=>r.state==='pending'?(r.requiresAttention?'检查服务需恢复':'自动处理中'):r.scan_status==='failed'?({follow_up:'待跟进',handled:'已隔离',archived:'已归档'} as any)[r.disposition??'handled']:'—'
- const assetLink=(r:any)=>r.asset_id?(r.asset_kind==='document'?`/documents?docId=${r.asset_id}`:r.asset_kind==='memory'?`/memories?memoryId=${r.asset_id}`:'/skills'):null
+ const assetLink=(r:any)=>r.asset_id?(r.asset_kind==='document'?`/documents?docId=${r.asset_id}`:r.asset_kind==='skill'?'/skills':null):null
  return <Space direction="vertical" size={16} style={{width:'100%'}}>
   <p className="echo-help">共享内容通过安全检查后自动发布。已拦截内容保持隔离；归档检查记录不会放行内容，也不会中断检查服务故障的自动重试。</p>
   {error&&<Alert type="error" message="检查记录加载失败" action={<Button onClick={()=>void load()}>重试</Button>}/>}
