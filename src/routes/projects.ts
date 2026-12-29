@@ -3,9 +3,10 @@ import {registerAssignments,assignmentFields,assignmentVisible} from '../project
 import {registerDeliveries,deliveryFields,publishedDelivery} from '../projects/deliveries.js'
 import {registerExecution,executionFields,claimSchema,protectChange,reserveExecution,admitExecution} from '../projects/execution.js'
 import { createHash, randomUUID } from 'node:crypto'
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { ProjectConversation, ProjectChatFault } from '../projects/conversation.js'
+import { chatFileInput, scanChatFiles } from '../projects/conversation-files.js'
 import { ProjectModelId } from '../config.js'
 import { resolveChatConfig } from '../models/chat-config.js'
 import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
@@ -151,10 +152,10 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     FROM project_events e JOIN users u ON u.id=e.actor_id WHERE project_id=? ORDER BY e.created_at DESC,e.id DESC LIMIT 100`).all(p.id)
   }
  }
- const route = (method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',url:string,handler:(req:FastifyRequest)=>unknown|Promise<unknown>) => {
-  app.route({method,url,preHandler:app.authenticate,handler:async(req,reply)=>{
+ const route = (method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',url:string,handler:(req:FastifyRequest,reply:FastifyReply)=>unknown|Promise<unknown>,options:{bodyLimit?:number}={}) => {
+  app.route({method,url,...options,preHandler:app.authenticate,handler:async(req,reply)=>{
    try {
-    const value=await handler(req)
+    const value=await handler(req,reply)
     if(Buffer.isBuffer(value)) return reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff').type('application/octet-stream').send(value)
     return reply.send(ok(value))
    }
@@ -169,7 +170,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)
- route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
+ route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,projectChatFiles:true,automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
  const cursor = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
  const conversationPath = '/api/v1/projects/:projectId/conversation'
  route('GET',conversationPath,req=>{
@@ -189,16 +190,27 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    .strict().parse(req.query)
   return {ids:conversation.searchDocuments(current,actor(req),q,limit)}
  })
- route('POST',conversationPath,req=>{
-  const current=project(pid(req),actor(req),true)
-  const message=z.object({
+ route('GET',conversationPath+'/files/:fileId',(req,reply)=>{
+  const current=project(pid(req),actor(req))
+  const {fileId}=z.object({fileId:z.string().uuid()}).parse(req.params)
+  const data=conversation.readFile(current,fileId)
+  reply.header('Content-Disposition','attachment')
+  return data
+ })
+ route('POST',conversationPath,async req=>{
+  const userId=actor(req),current=project(pid(req),userId,true)
+  const {files,...message}=z.object({
    clientRequestId:z.string().uuid(),text:z.string().trim().max(8000),
    mentionIds:z.array(z.union([z.literal('echo'),z.string().uuid()])).max(64).default([]),
    replyTo:z.string().uuid().optional(),attachmentIds:z.array(z.string().uuid()).max(12).optional(),
+   files:z.array(chatFileInput).max(10).optional(),
    references:z.array(z.object({kind:z.enum(['message','document','task','decision']),id:z.string().uuid(),title:z.string().max(500).optional()}).strict()).max(20).optional()
-  }).strict().refine(v=>Boolean(v.text||v.attachmentIds?.length||v.references?.length)).parse(req.body)
-  return conversation.send(current,actor(req),message)
- })
+  }).strict().refine(v=>Boolean(v.text||v.attachmentIds?.length||v.files?.length||v.references?.length)).parse(req.body)
+  if(!files?.length)return conversation.send(current,userId,message)
+  if(files.length+(message.attachmentIds?.length??0)>10)throw new ProjectError(400,'每条消息最多添加 10 个附件')
+  const uploads=await scanChatFiles(files,cfg)
+  return conversation.send(project(current.id,userId,true),userId,{...message,files:uploads})
+ },{bodyLimit:8*1024*1024})
  route('POST',conversationPath+'/:messageId/retry',req=>{
   const current=project(pid(req),actor(req),true)
   const {messageId}=z.object({messageId:z.string().uuid()}).parse(req.params)

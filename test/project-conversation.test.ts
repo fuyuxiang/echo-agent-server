@@ -68,6 +68,82 @@ afterEach(async () => {
 })
 
 describe('shared project conversation through authenticated routes', () => {
+  it('shares chat-only files on send and checks membership, project and withdrawal on every read', async () => {
+    const p = await project(), path = conversation(p.id)
+    await invite(p.id, 'colleague', 'viewer')
+    expect((await request('owner', 'GET', '/api/v1/projects/capabilities')).json().data.projectChatFiles).toBe(true)
+    const image = { name: '截图.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=' }
+    const note = { name: '说明.txt', mime: 'text/plain', base64: Buffer.from('仅在消息里').toString('base64') }
+    const draft = { clientRequestId: randomUUID(), text: '', files: [image, note] }
+    expect((await request('colleague', 'POST', path, draft)).statusCode).toBe(403)
+    const sent = await request('owner', 'POST', path, draft)
+    expect(sent.statusCode).toBe(200)
+    const message = sent.json().data
+    expect(message.attachments).toEqual([])
+    expect(message.files).toEqual(draft.files.map(({ name, mime, base64 }) =>
+      ({ id: expect.any(String), name, mime, size: Buffer.from(base64, 'base64').length })))
+    expect((await request('owner', 'POST', path, draft)).json().data).toEqual(message)
+    expect((await request('owner', 'POST', path, { ...draft, files: [image] })).statusCode).toBe(409)
+    expect((await request('colleague', 'GET', path)).json().data.messages).toEqual([message])
+    expect((await request('owner', 'GET', '/api/v1/projects/' + p.id)).json().data.assets).toEqual([])
+    const resource = '/files/' + message.files[0].id
+    const response = await request('colleague', 'GET', path + resource)
+    expect(response.statusCode).toBe(200)
+    expect(response.headers).toMatchObject({
+      'content-type': 'application/octet-stream', 'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store', 'content-disposition': 'attachment'
+    })
+    expect(response.rawPayload.toString('base64')).toBe(image.base64)
+    expect((await request('outsider', 'GET', path + resource)).statusCode).toBe(404)
+    expect((await request('owner', 'GET', conversation((await project('其他项目')).id) + resource)).statusCode).toBe(404)
+    await request('owner', 'DELETE', '/api/v1/projects/' + p.id + '/members/' + users.colleague)
+    expect((await request('colleague', 'GET', path + resource)).statusCode).toBe(404)
+    const edited = await request('owner', 'PATCH', path + '/' + message.id, { text: '请看截图', expectedRevision: 1 })
+    expect(edited.json().data.files).toEqual(message.files)
+    const removed = await request('owner', 'DELETE', path + '/' + message.id + '?expectedRevision=2')
+    expect(removed.json().data.files).toBeUndefined()
+    expect((await request('owner', 'GET', path + resource)).statusCode).toBe(404)
+    expect((await request('owner', 'POST', path, draft)).json().data.files).toBeUndefined()
+    expect(db.prepare('SELECT COUNT(*) AS n FROM project_chat_files').get()).toEqual({ n: 0 })
+  })
+
+  it('rejects invalid or oversize chat files without posting a partial message', async () => {
+    const path = conversation((await project()).id)
+    const file = { name: '说明.txt', mime: 'text/plain', base64: Buffer.from('说明').toString('base64') }
+    const send = (files: typeof file[], attachmentIds?: string[]) =>
+      request('owner', 'POST', path, { clientRequestId: randomUUID(), text: '', files, attachmentIds })
+    for (const invalid of [
+      { name: '../说明.txt' }, { name: '说明.exe' }, { name: '说明.txt\u0000.png' }, { mime: 'image/png' },
+      { name: '截图.png', mime: 'image/png' }, { base64: '' }, { base64: file.base64 + '!' },
+      { base64: Buffer.from('<script>alert(1)</script>').toString('base64') }
+    ]) {
+      const result = await send([file, { ...file, ...invalid }])
+      expect([400, 415, 422]).toContain(result.statusCode)
+    }
+    expect((await send(Array(11).fill(file))).statusCode).toBe(400)
+    expect((await send([file], Array.from({ length: 10 }, () => randomUUID()))).statusCode).toBe(400)
+    const large = { ...file, base64: Buffer.alloc(5 * 1024 * 1024, 'a').toString('base64') }
+    expect((await send([large, file])).statusCode).toBe(413)
+    expect((await request('owner', 'GET', path)).json().data.messages).toEqual([])
+    expect((await send([large])).statusCode).toBe(200)
+  })
+
+  it('hides file names and blocks file reads when the source message guard changes', async () => {
+    const p = await project(), path = conversation(p.id)
+    const { docId } = (await upload('owner', p.id, '讨论依据')).json().data
+    const draft = {
+      clientRequestId: randomUUID(), text: '参考', references: [{ kind: 'document', id: docId }],
+      files: [{ name: '附件.md', mime: 'text/markdown', base64: Buffer.from('文件内容').toString('base64') }]
+    }
+    const message = (await request('owner', 'POST', path, draft)).json().data
+    const url = path + '/files/' + message.files[0].id
+    expect((await request('owner', 'GET', url)).statusCode).toBe(200)
+    db.prepare("UPDATE documents SET status='archived' WHERE id=?").run(docId)
+    expect((await request('owner', 'GET', path)).json().data.messages[0].files).toBeUndefined()
+    expect((await request('owner', 'GET', url)).statusCode).toBe(404)
+    expect((await request('owner', 'POST', path, draft)).json().data.files).toBeUndefined()
+  })
+
   it('keeps one stable ordered message per request, pages by cursor, and revokes membership immediately', async () => {
     const p = await project(), path = conversation(p.id)
     await invite(p.id, 'colleague')

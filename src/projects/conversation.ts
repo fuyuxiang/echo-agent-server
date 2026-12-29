@@ -34,6 +34,7 @@ type Project = { id: string; scopeId: string; name: string; goal: string; revisi
 type ReferenceKind = 'message' | 'document' | 'task' | 'decision'
 export type ProjectChatReference = { kind: ReferenceKind; id: string; title: string }
 type Attachment = { id: string; title: string; version: number }
+type ChatFile = { id: string; name: string; mime: string; size: number }
 type AuthorKind = 'human' | 'expert' | 'echo' | 'system'
 type Mode = 'mention' | 'proactive' | 'paused'
 type ExpertInput = { name: string; role?: string; instructions?: string; mode: Mode }
@@ -49,6 +50,7 @@ type ReadCursors = { lastReadSequence: number; latestSequence: number }
 type SendInput = {
   clientRequestId: string; text: string; mentionIds: string[]; replyTo?: string
   attachmentIds?: string[]; references?: Array<Pick<ProjectChatReference, 'kind' | 'id'>>
+  files?: { name: string; mime: string; data: Buffer }[]
 }
 type JobTrigger = 'mention' | 'route' | 'proactive'
 type Job = {
@@ -121,13 +123,14 @@ export class ProjectConversation {
     const page = ascending ? rows.slice(0, limit) : rows.slice(0, limit).reverse()
     const oldest = page[0]?.sequence ?? cursor.before ?? cursor.after ?? 0
     const audience = this.clearance(project.id)
+    const files = this.fileMetadata(page)
     const replyFailures = this.db.prepare(`SELECT source_message_id AS messageId,count(*) AS count FROM project_chat_jobs WHERE project_id=?
       AND status='failed' AND trigger_kind='mention' AND source_message_id IN
       (SELECT id FROM project_chat_messages WHERE project_id=? ORDER BY sequence DESC LIMIT 100) GROUP BY source_message_id`)
       .all(project.id, project.id) as Array<{ messageId: string; count: number }>
     return {
       ...this.readState(project, userId),
-      messages: page.map(row => this.present(project, audience, row)),
+      messages: page.map(row => this.present(project, audience, row, files)),
       experts: this.experts(project.id).map(({ id, name, role, mode, revision }) => ({ id, name, role, mode, revision })),
       pendingReplies: (this.db.prepare(`SELECT count(*) AS n FROM project_chat_jobs WHERE project_id=?
         AND status IN ('queued','running')`).get(project.id) as { n: number }).n,
@@ -218,7 +221,8 @@ export class ProjectConversation {
 
   send(project: Project, userId: string, input: SendInput) {
     const audience = this.clearance(project.id)
-    const hash = createHash('sha256').update(JSON.stringify(input)).digest('hex')
+    const files = input.files?.map(({ name, mime, data }) => ({ name, mime, hash: createHash('sha256').update(data).digest('hex') }))
+    const hash = createHash('sha256').update(JSON.stringify({ ...input, files })).digest('hex')
     const row = this.db.transaction(() => {
       const existing = this.db.prepare(`SELECT ${messageFields} FROM project_chat_messages m
         WHERE m.project_id=? AND m.author_id=? AND m.request_key=?`).get(project.id, userId, input.clientRequestId) as MessageRow | undefined
@@ -252,6 +256,10 @@ export class ProjectConversation {
         request: { id: input.clientRequestId, hash }, reply: origin, mentions, attachments,
         references: refs.map(ref => ref.ref), guards
       })
+      if (input.files?.length) {
+        const insert = this.db.prepare('INSERT INTO project_chat_files(id,message_id,position,name,mime,data) VALUES (?,?,?,?,?,?)')
+        input.files.forEach(({ name, mime, data }, position) => insert.run(randomUUID(), message.id, position, name, mime, data))
+      }
       for (const target of experts) {
         if (mentions.includes(target.id)) this.enqueue(project.id, message, userId, target.id, target.revision, 'mention')
       }
@@ -336,6 +344,7 @@ export class ProjectConversation {
       this.db.prepare(`UPDATE project_chat_messages SET text=?,revision=revision+1,edited_at=?,withdrawn_at=?
         WHERE project_id=? AND id=?`).run(text ?? '', now, retract ? now : null, project.id, id)
       if (retract) {
+        this.db.prepare('DELETE FROM project_chat_files WHERE message_id=?').run(id)
         this.db.prepare('DELETE FROM project_chat_fts WHERE rowid=?').run(current.sequence)
         this.db.prepare('DELETE FROM project_comments WHERE project_id=? AND id=?').run(project.id, id)
       } else {
@@ -464,7 +473,32 @@ export class ProjectConversation {
     return { ref: { kind, id, title: row.content.slice(0, 72) }, text: row.content, documents }
   }
 
-  private present(project: Project, audience: number, row: MessageRow) {
+  readFile(project: Project, id: string): Buffer {
+    const row = this.db.prepare(`SELECT m.document_guards_json AS guards,m.message_guards_json AS messageGuards,m.withdrawn_at AS withdrawnAt
+      FROM project_chat_files f JOIN project_chat_messages m ON f.message_id=m.id WHERE f.id=? AND m.project_id=?`)
+      .get(id, project.id) as MessageVisibility | undefined
+    if (!row || !this.messageVisible(project, this.clearance(project.id), row)) {
+      throw new ProjectChatFault(404, '群文件不存在或已不可见')
+    }
+    return this.db.prepare('SELECT data FROM project_chat_files WHERE id=?').pluck().get(id) as Buffer
+  }
+
+  // One metadata query per page. SQLite reads a BLOB's length without loading its bytes.
+  private fileMetadata(rows: MessageRow[]) {
+    const byMessage = new Map<string, ChatFile[]>()
+    if (!rows.length) return byMessage
+    const files = this.db.prepare(`SELECT message_id AS messageId,id,name,mime,length(data) AS size
+      FROM project_chat_files WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id,position`)
+      .all(JSON.stringify(rows.map(row => row.id))) as (ChatFile & { messageId: string })[]
+    for (const { messageId, ...file } of files) {
+      const list = byMessage.get(messageId) ?? []
+      list.push(file)
+      byMessage.set(messageId, list)
+    }
+    return byMessage
+  }
+
+  private present(project: Project, audience: number, row: MessageRow, files = this.fileMetadata([row])) {
     const visible = this.messageVisible(project, audience, row)
     return {
       id: row.id, sequence: row.sequence, author: { id: row.authorId, name: row.authorName, kind: row.authorKind },
@@ -473,6 +507,7 @@ export class ProjectConversation {
       replyTo: row.replyTo ?? undefined, authorVersion: row.authorVersion ?? undefined,
       legacy: row.authorKind === 'human' && row.requestHash === null,
       mentions: visible ? JSON.parse(row.mentionIds) as string[] : [],
+      files: visible ? files.get(row.id) : undefined,
       references: visible ? (JSON.parse(row.references) as ProjectChatReference[]).filter(ref => this.resolveReference(project, audience, ref)) : [],
       attachments: visible ? (JSON.parse(row.attachments) as Attachment[]).filter(item => this.document(project, audience, item.id)) : []
     }
