@@ -8,6 +8,7 @@ async function deck(extra?: string) {
   const zip = presentation()
   zip.file('[Content_Types].xml', '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml" PartName="/ppt/presentation.xml"/></Types>')
   zip.file('ppt/slides/slide2.xml', '<p:sld><p:cSld><p:spTree><p:sp><a:t>首页</a:t></p:sp></p:spTree></p:cSld></p:sld>')
+  zip.folder('ppt/embeddings')
   if (extra) zip.file(extra, '<Relationships><Relationship TargetMode="External" Target="https://example.invalid/a"/></Relationships>')
   return zip.generateAsync({ type: 'nodebuffer' })
 }
@@ -25,7 +26,7 @@ it('checks PDF page count before disclosing any pixels and removes work folders 
   await expect(access(run.mock.calls[0][0])).rejects.toThrow()
 })
 
-it('sends only selected full-page PNGs, preserving original visible page numbers', async () => {
+it('renders selected visible pages even with an empty embeddings directory', async () => {
   const describe = vi.fn(async (data: Buffer, mime: string) => {
     expect(mime).toBe('image/png')
     expect(data.readUInt32BE(20)).toBeGreaterThan(900)
@@ -39,7 +40,7 @@ it('sends only selected full-page PNGs, preserving original visible page numbers
 it('fails closed on external relations or macros, aborts and cleans up after loss of access', async () => {
   const run = vi.fn(convert)
   const describe = vi.fn(async () => '图文')
-  for (const part of ['ppt/vbaProject.bin', 'ppt/_rels/any.xml.rels']) {
+  for (const part of ['ppt/vbaProject.bin', 'ppt/_rels/any.xml.rels', 'ppt/embeddings/book.xlsx']) {
     expect((await renderSlides(await deck(part), 2, [1], { signal, check, describe }, run)).size).toBe(0)
   }
   expect(run).not.toHaveBeenCalled()

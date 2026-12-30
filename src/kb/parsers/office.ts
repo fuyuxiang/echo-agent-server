@@ -89,5 +89,6 @@ export async function openOffice(data: Buffer) {
     return result.trim()
   }
 
-  return { xml, relations, image, names: Object.keys(zip.files) }
+  // 与上传扫描一致，空目录不代表嵌入对象，目录内的文件仍逐个检查。
+  return { xml, relations, image, names: Object.keys(zip.files).filter(name => !zip.files[name].dir) }
 }
