@@ -170,9 +170,13 @@ const slideTags = {
     unavailable: <Tag color="warning">不可用</Tag>,
     checking: <Tag color="processing">自检中</Tag>,
     disabled: <Tag>未启用</Tag>,
+    unknown: <Tag>未知</Tag>,
 };
 
-function SlideRenderCheck({ health, reload, paused }: { health?: ops.SlideRenderHealth; reload: () => void; paused: boolean }) {
+function DocumentCheck({ health, title, run, help, button }: {
+    health?: ops.SlideRenderHealth | (Omit<ops.SlideRenderHealth, 'status' | 'code'> & {status:'unknown'});
+    title: string; help: string; button?: string; run?: () => Promise<ops.SlideRenderHealth>;
+}) {
     const [result, setResult] = useState(health);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
@@ -181,41 +185,52 @@ function SlideRenderCheck({ health, reload, paused }: { health?: ops.SlideRender
         setResult(health);
         setFailed(false);
     }, [health]);
-    useEffect(() => {
-        if (paused || busy || result?.status !== 'checking') return;
-        const timer = window.setTimeout(reload, 3000);
-        return () => window.clearTimeout(timer);
-    }, [result, reload, paused, busy]);
-
     async function check() {
+        if (!run) return;
         setBusy(true);
         setFailed(false);
-        try { setResult(await ops.checkSlideRender()); }
+        try { setResult(await run()); }
         catch { setFailed(true); }
         finally { setBusy(false); }
     }
 
-    return <Card title="PPT 整页渲染" extra={result && <Button onClick={check} loading={busy}
-        disabled={result.status === 'checking' || result.status === 'disabled'}>立即自检</Button>}>
+    return <Card title={title} extra={result && (run ? <Button onClick={check} loading={busy}
+        disabled={result.status === 'checking' || result.status === 'disabled'}>{button}</Button>
+        : <Button href="/model-config">前往模型验证</Button>)}>
         <Space direction="vertical" role="status">
-            {!result ? '服务端尚未提供整页渲染状态，请升级服务端。'
-                : busy ? '正在检查整页渲染能力…'
+            {!result ? '服务端尚未提供' + (title === 'PPT 整页渲染' ? '整页渲染' : title) + '状态，请升级服务端。'
+                : busy ? '正在检查' + title + '…'
                 : failed ? '未获取到本次自检结果，请刷新或重试。'
                 : <Space wrap>
                     {slideTags[result.status]}
                     <span>{result.message}</span>
-                    {result.status === 'unavailable' && <Typography.Text code>{result.code}</Typography.Text>}
+                    {result.status === 'unavailable' && result.code && <Typography.Text code>{result.code}</Typography.Text>}
                     {result.checkedAt != null && <span className="echo-muted">最近自检 {fmtTime(result.checkedAt)}</span>}
                 </Space>}
-            <span className="echo-help">自检使用内置 PPTX 样本检查整页转图，不调用视觉模型。</span>
+            <span className="echo-help">{help}</span>
         </Space>
     </Card>;
 }
 
 export function System() {
     const r = useRemote(ops.getSystem), [busy, setBusy] = useState(false);
+    useEffect(() => {
+        if (r.loading || r.error || ![r.data?.slideRender, r.data?.wordRender, r.data?.documentParse]
+            .some(health => health?.status === 'checking')) return;
+        const timer = window.setTimeout(r.reload, 3000);
+        return () => window.clearTimeout(timer);
+    }, [r.data, r.loading, r.error, r.reload]);
     return <Space direction="vertical" size={16} style={{ width: '100%' }}><RemoteError {...r}/><div className="echo-section-top"><span>运行状态与完整备份</span><Refresh {...r}/></div>{r.data && <>
-    <SlideRenderCheck health={r.data.slideRender} reload={r.reload} paused={r.loading || !!r.error}/>
+    <Row gutter={[16, 16]}>
+        <Col xs={24} xl={12}><DocumentCheck title="文档解析" health={r.data.documentParse} run={ops.checkDocumentParser}
+            button="复检文档解析" help="自检会核对正文、表格和隐藏内容过滤，不调用模型。"/></Col>
+        <Col xs={24} xl={12}><DocumentCheck title="PPT 整页渲染" health={r.data.slideRender} run={ops.checkSlideRender}
+            button="立即自检" help="自检使用内置 PPTX 样本检查整页转图，不调用视觉模型。"/></Col>
+        <Col xs={24} xl={12}><DocumentCheck title="Word 分页" health={r.data.wordRender} run={ops.checkWordRender}
+            button="复检 Word 分页" help="使用两页内置样本核对正文、页序和转图，不调用模型。"/></Col>
+        <Col xs={24} xl={12}><DocumentCheck title="模型图文验证" health={r.data.documentVision}
+            help="这里只显示默认连接的验证结果。重新验证会发送合成样本并可能产生费用。"/></Col>
+    </Row>
     <Row gutter={[16, 16]}><Col xs={24} xl={12}><Card title="运行能力"><Descriptions column={1} items={Object.entries(r.data.capabilities).map(([key, value]) => ({ key, label: key, children: <Tag color={value ? 'success' : 'warning'}>{value ? '已配置' : '未配置'}</Tag> }))}/></Card></Col><Col xs={24} xl={12}><Card title="数据状态"><Descriptions column={1} items={[{key:'backup-frequency',label:'数据库自动快照',children:r.data.backup?.intervalHours?`每 ${r.data.backup.intervalHours} 小时 · 保留 ${r.data.backup.retention} 份`:'未启用周期快照'},{key:'latest-backup',label:'最近数据库快照',children:r.data.backup?.latest?fmtTime(r.data.backup.latest.createdAt):'尚无快照记录'},{key:'latest-full',label:'最近完整备份生成',children:fmtTime(r.data.backup?.lastFullGeneratedAt)},{ key: 'schema', label: '数据库版本', children: r.data.schemaVersion }, { key: 'assets', label: '原始文件', children: `${r.data.assets} 个` }, { key: 'ledger', label: '调用账本', children: `${r.data.calls} 条` }, { key: 'unknown', label: '待核对调用', children: r.data.unsettled }]}/><Popconfirm title="生成完整备份？" description="备份包含数据库与原始资产，请安全保存；恢复时需要原服务器主密钥。" onConfirm={async () => { setBusy(true); try {
         ops.downloadBlob(await ops.backupSystem(), `Echo-完整备份-${new Date().toISOString().slice(0, 10)}.zip`);
         message.success('完整备份已生成');void r.reload();

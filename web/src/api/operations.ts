@@ -72,6 +72,10 @@ export interface SlideRenderHealth {
 
 export const checkSlideRender = (): Promise<SlideRenderHealth> =>
     client.post('/api/v1/admin/slide-render/check', {}, { timeout: 45000 });
+export const checkWordRender = (): Promise<SlideRenderHealth> =>
+    client.post('/api/v1/admin/word-render/check', {}, { timeout: 45000 });
+export const checkDocumentParser = (): Promise<SlideRenderHealth> =>
+    client.post('/api/v1/admin/document-parse/check', {}, { timeout: 45000 });
 export const getSystem = (): Promise<any> => client.get('/api/v1/admin/system');
 export const backupSystem = (): Promise<Blob> => client.post('/api/v1/admin/system/backup', {}, { responseType: 'blob' });
 export function downloadBlob(blob: Blob, name: string): void { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }

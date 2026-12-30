@@ -76,3 +76,21 @@ describe('PPT 整页渲染自检', () => {
     expect(screen.queryByRole('button', { name: '立即自检' })).not.toBeInTheDocument()
   })
 })
+
+it('shows independent parser, Word and model status and rechecks only the chosen capability', async () => {
+    vi.mocked(client.get).mockResolvedValue({...system, slideRender:ready,
+        documentParse:{ ...ready, message:'可见正文通过' },
+        wordRender:{ status:'unavailable',code:'word_font',message:'缺少分页字体',checkedAt:1798704000000 },
+        documentVision:{ status:'unknown',message:'模型尚未验证',checkedAt:null }
+    })
+    vi.mocked(client.post).mockResolvedValue({...ready,message:'分页检查通过'})
+    render(<System />)
+    expect(await screen.findByText('可见正文通过')).toBeVisible()
+    expect(screen.getByText('缺少分页字体')).toBeVisible()
+    expect(screen.getByText('模型尚未验证')).toBeVisible()
+    expect(screen.getByRole('link',{name:'前往模型验证'})).toHaveAttribute('href','/model-config')
+    fireEvent.click(screen.getByRole('button',{name:'复检 Word 分页'}))
+    expect(await screen.findByText('分页检查通过')).toBeVisible()
+    expect(client.post).toHaveBeenCalledOnce()
+    expect(client.post).toHaveBeenCalledWith('/api/v1/admin/word-render/check',{}, {timeout:45000})
+})
