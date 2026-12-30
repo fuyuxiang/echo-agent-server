@@ -953,7 +953,10 @@ export class ProjectConversation {
         if (!file) throw new Error('附件已失效')
         return file
       }, AbortSignal.any([signal, AbortSignal.timeout(full ? 210_000 : 120_000)]), check,
-      { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full, request, ocrFallbackHost: request.ocrFallbackHost })
+      { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full, request, ocrFallbackHost: request.ocrFallbackHost,
+        grantRevision: request.version === 2 ? createHash('sha256').update(JSON.stringify([
+          project.id, job.triggeringUserId, source.revision, request
+        ])).digest('hex') : undefined })
       check()
       if (excluded) notices.push('本轮没有选中群附件，未读取文件内容。')
       if (!enabled) notices.push('项目对话模型未配置或已停用，本轮未分析附件。')

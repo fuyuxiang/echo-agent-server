@@ -30,7 +30,7 @@ export function recoverPages(db: DB, now: number) {
     'AND EXISTS (SELECT 1 FROM project_echo_pages WHERE job_id=project_chat_jobs.id)').run(now, now)
 }
 
-export type AnalysisJob = { jobId: string; leaseId: string; question: string; full: boolean; modelId?: string | null }
+export type AnalysisJob = { jobId: string; leaseId: string; question: string; full: boolean; modelId?: string | null; grantRevision?: string }
 
 export function pageJournal(db: DB, master: string, job: AnalysisJob,
   input: { messageId: string; revision: number; fileId: string }, check: () => void): PageRead {
@@ -41,11 +41,13 @@ export function pageJournal(db: DB, master: string, job: AnalysisJob,
       "WHERE j.id=? AND j.status='running' AND j.lease_id=? AND j.lease_until>? AND m.id=?")
       .get(input.fileId, input.revision, job.jobId, job.leaseId, Date.now(), input.messageId)) throw new Error('文件租约已失效')
   }
-  const row = 'job_id=? AND file_id=? AND revision=? AND version=1 AND page=? AND stage=?'
+  const version = job.grantRevision ? 2 : 1
+  const stageKey = (stage: string) => job.grantRevision ? job.grantRevision + ':' + stage : stage
+  const row = 'job_id=? AND file_id=? AND revision=? AND version=? AND page=? AND stage=?'
   const process: PageRead = async (page, stage, read) => {
     live()
-    const args = [job.jobId, input.fileId, input.revision, page, stage]
-    const key = deriveKey(JSON.stringify([master, 'echo-page-v1', ...args]))
+    const args = [job.jobId, input.fileId, input.revision, version, page, stageKey(stage)]
+    const key = deriveKey(JSON.stringify([master, 'echo-page-v' + version, job.jobId, input.fileId, input.revision, page, stageKey(stage)]))
     const cached = db.prepare("SELECT result_id FROM project_echo_pages WHERE status='read' AND " + row)
       .pluck().get(...args) as string | undefined
     if (cached) {
@@ -54,9 +56,12 @@ export function pageJournal(db: DB, master: string, job: AnalysisJob,
     const id = randomUUID()
     db.transaction(() => {
       live()
+      if (version === 2 && db.prepare('SELECT 1 FROM project_echo_pages WHERE ' + row).get(...args)) {
+        throw new Error('上次请求状态未确认，未重复发送')
+      }
       db.prepare('DELETE FROM project_echo_pages WHERE ' + row).run(...args)
-      db.prepare("INSERT INTO project_echo_pages(job_id,file_id,revision,page,stage,version,message_id,status,result_id,updated_at) " +
-        "VALUES (?,?,?,?,?,1,?,'running',?,?)").run(...args, input.messageId, id, Date.now())
+      db.prepare("INSERT INTO project_echo_pages(job_id,file_id,revision,version,page,stage,message_id,status,result_id,updated_at) " +
+        "VALUES (?,?,?,?,?,?,?,'running',?,?)").run(...args, input.messageId, id, Date.now())
     }).immediate()
     const value = await read()
     live()
@@ -79,9 +84,9 @@ export function pageJournal(db: DB, master: string, job: AnalysisJob,
     db.transaction(() => {
       live()
       const record = db.prepare("INSERT OR REPLACE INTO project_echo_pages(job_id,file_id,revision,page,stage,version,message_id,status,updated_at) " +
-        "VALUES (?,?,?,?,'structure',1,?,?,?)")
+        "VALUES (?,?,?,?,?,?,?,?,?)")
       for (const page of pages) {
-        record.run(job.jobId, input.fileId, input.revision, page.page, input.messageId, page.status, Date.now())
+        record.run(job.jobId, input.fileId, input.revision, page.page, stageKey('structure'), version, input.messageId, page.status, Date.now())
       }
     }).immediate()
   }

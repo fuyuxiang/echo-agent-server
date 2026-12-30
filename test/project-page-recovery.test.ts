@@ -142,3 +142,19 @@ it('uses the selected organization model for each full-text batch and reuses onl
     expect(ask).toHaveBeenCalledTimes(calls)
   } finally { ask.mockRestore() }
 })
+
+it('separates V2 stages by grant, never retries ambiguous transmissions, and never overwrites V1 results', async () => {
+  const old = journal()
+  await old(1, 'slide', async () => 'old')
+  const v2 = (revision: string) => pageJournal(db,cfg.masterKey,{...job,grantRevision:revision},input,()=>{})
+  const read = vi.fn(async () => 'new')
+  expect(await v2('grant-a')(1,'slide',read)).toBe('new')
+  expect(await v2('grant-a')(1,'slide',read)).toBe('new')
+  expect(await v2('grant-b')(1,'slide',read)).toBe('new')
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(await old(1, 'slide', read)).toBe('old')
+  const unknown = vi.fn(async () => { throw new Error('connection lost') })
+  await expect(v2('grant-a')(3,'slide',unknown)).rejects.toThrow('connection lost')
+  await expect(v2('grant-a')(3,'slide',unknown)).rejects.toThrow('重复发送')
+  expect(unknown).toHaveBeenCalledTimes(1)
+})
