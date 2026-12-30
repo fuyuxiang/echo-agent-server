@@ -9,6 +9,7 @@ import { testConfig } from '../src/config.js'
 import { createUser } from '../src/dao/users.js'
 import { openDb, type DB } from '../src/db/index.js'
 import { ensureOrgScope } from '../src/server.js'
+import { drain } from '../src/kb/ingest/worker.js'
 
 let app:FastifyInstance, db:DB, dir:string, base:string, projectId:string
 const tokens:Record<string,string> = {}, ids:Record<string,string> = {}
@@ -251,3 +252,53 @@ it('hides stale task names and rejects references after a source permission is r
   const reply=await request('owner','POST',base+'/conversation',{clientRequestId:randomUUID(),text:'旧任务',references:[reference]})
   expect(reply.statusCode).toBe(403)
 })
+
+it('creates one report, runs once on reconnect and makes only the explicitly published version available',async()=>{
+  const {ref,body,message}=await draft()
+  expect((await snapshot()).runs).toEqual([])
+  expect((await snapshot()).tasks).toEqual([])
+  const post=(path:string,input:unknown)=>request('member','POST',path,input)
+  const [a,b]=await Promise.all([post(base+'/assignments',body),post(base+'/assignments',{...body,clientRequestId:randomUUID()})])
+  expect(a.json().data.tasks).toEqual(b.json().data.tasks)
+  const taskId=a.json().data.tasks[0].id, path=base+'/tasks/'+taskId
+  const grant={deviceId:randomUUID(),clientRequestId:randomUUID(),expectedRevision:1,chatFileInputs:[ref]}
+  expect((await post(path+'/grant',grant)).statusCode).toBe(200)
+  const offline=await snapshot('member')
+  expect(offline.tasks).toHaveLength(1)
+  expect(offline.tasks[0]).toMatchObject({status:'pending',executionGrant:{id:grant.clientRequestId}})
+  expect(offline.runs).toEqual([])
+  const sessionId=randomUUID()
+  const claim={sessionId,expectedRevision:1,deviceId:grant.deviceId,grantId:grant.clientRequestId,chatFileInputs:[ref]}
+  expect((await post(path+'/claim',claim)).statusCode).toBe(200)
+  expect((await post(path+'/claim',{...claim,sessionId:randomUUID()})).statusCode).toBe(409)
+  const file=await post(path+'/chat-files/'+ref.fileId,{sessionId,expectedRevision:2,messageId:message.id,revision:ref.revision})
+  expect(file.rawPayload.toString()).toBe('REPORT_INPUT')
+  const run={sessionId,taskId,runId:randomUUID()}
+  for(const status of ['running','running','completed','completed']) {
+    expect((await post(base+'/runs',{...run,status})).statusCode).toBe(200)
+  }
+  const finished=await snapshot('member')
+  expect(finished.runs).toHaveLength(1)
+  expect(finished.tasks[0].deliveryStatus).toBeUndefined()
+  const draftFile=await submit(path,finished.tasks[0].revision)
+  const delivery=path+'/deliveries/'+draftFile.delivery.id
+  expect((await request('reader','GET',delivery+'/file')).statusCode).toBe(404)
+  expect((await snapshot('reader')).assets).toEqual([])
+  expect((await post(delivery+'/publish',{expectedRevision:draftFile.revision,clientRequestId:randomUUID()})).statusCode).toBe(409)
+  const approval=await request('owner','POST',delivery+'/reviews',{
+    expectedRevision:draftFile.revision,clientRequestId:randomUUID(),decision:'accepted'})
+  expect(approval.statusCode,approval.body).toBe(200)
+  expect((await request('reader','GET',delivery+'/file')).statusCode).toBe(404)
+  expect((await snapshot('reader')).assets).toEqual([])
+  expect(JSON.stringify(await receipts(message.id))).not.toMatch(/draft.txt|REPORT_BODY|PRIVATE_SUBMIT/)
+  const publish={expectedRevision:approval.json().data.revision,clientRequestId:randomUUID()}
+  const releases=await Promise.all([post(delivery+'/publish',publish),post(delivery+'/publish',publish)])
+  expect(releases[0].statusCode,releases[0].body).toBe(200)
+  expect(releases[0].json().data).toEqual(releases[1].json().data)
+  await drain(app.deps)
+  expect((await snapshot('reader')).assets).toHaveLength(1)
+  expect((await request('reader','GET',delivery+'/file')).body).toBe('REPORT_BODY')
+  const published=(await receipts(message.id)).filter(row=>row.attachments.length)
+  expect(published).toHaveLength(1)
+  expect(published[0].references).toMatchObject([{kind:'task',id:taskId},{kind:'document',id:releases[0].json().data.delivery.documentId}])
+},30000)
