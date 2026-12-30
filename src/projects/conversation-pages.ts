@@ -65,7 +65,7 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
     case '.ppt': return unread('请先将旧版演示文稿转换为 PPTX。')
     case '.pptx': return slides(data, options)
     case '.docx': return readWordBody(data, options)
-    case '.xlsx': return readWorkbook(data, options.check)
+    case '.xlsx': return readWorkbook(data, options.check, options.question)
     case '.pdf': {
       const { readPdfPages } = await import('../kb/parsers/pdf.js')
       options.check()
@@ -77,7 +77,7 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
       if (ext === '.csv' && data.length > 512 * 1024) return unread('CSV 超过 512 KiB，请拆分后再分析。')
       const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
       if (text.includes('\0')) return unread('无法读取，请提供 UTF-8 文本。')
-      return ext === '.csv' ? readCsv(text) : readLines(text)
+      return ext === '.csv' ? readCsv(text, options.question) : readLines(text)
     }
     default: return unread('暂不支持该文档格式。')
   }

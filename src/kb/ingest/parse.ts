@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import type { Block } from './chunk.js'
 import type { SourceType } from '../types.js'
-import { textParser } from '../parsers/text.js'
+import { readCsv, textParser } from '../parsers/text.js'
 import { docxParser } from '../parsers/docx.js'
 import { readPresentation, type SlideStatus } from '../parsers/pptx.js'
 import { xlsxParser } from '../parsers/xlsx.js'
@@ -138,6 +138,12 @@ export async function parseDocument(
     case 'txt':
     case 'qa':
     case 'meeting': {
+      if (sourceType === 'txt' && (/\.csv$/i.test(fileName) || /\.csv$/i.test(filePath))) {
+        if (buf.length > 512 * 1024) throw new Error('CSV 超过 512 KiB，请先拆分。')
+        const table = await readCsv(new TextDecoder('utf-8', { fatal: true }).decode(buf))
+        if (table.notices.length > 1) throw new Error(table.notices.slice(1).join(''))
+        return { blocks: table.parts.map(part => ({ kind: 'table', text: part.text })), pageCount: null }
+      }
       const units = await textParser.parse(buf, { docId, fileName })
       return { blocks: units.map(unitToBlock), pageCount: null }
     }
@@ -198,6 +204,7 @@ const EXT_MAP: Record<string, SourceType> = {
   '.md': 'md',
   '.markdown': 'md',
   '.txt': 'txt',
+  '.csv': 'txt',
   '.text': 'txt',
   '.png': 'image',
   '.jpg': 'image',

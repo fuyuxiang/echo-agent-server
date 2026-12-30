@@ -1,3 +1,4 @@
+import { tableSums, type TableRow } from './table-sums.js'
 import type { Parser, ParserUnit } from './types.js'
 
 export const textParser: Parser = {
@@ -25,11 +26,12 @@ export function readLines(text: string) {
   return { parts: [{ text: lines.join('\n') }], notices: [] }
 }
 
-export async function readCsv(text: string) {
+export async function readCsv(text: string, question = '') {
   const { parseString } = await import('fast-csv')
   const column = (n: number): string => (n > 26 ? column(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + (n - 1) % 26)
   const rows: string[] = []
-  const notices = ['按 CSV 记录编号，未计算全表合计。']
+  const notices = ['按 CSV 记录编号。']
+  const table: TableRow[] = []
   let wide = false
   for await (const row of parseString<string[], string[]>(text, { maxRows: 501 })) {
     if (rows.length === 500) {
@@ -37,10 +39,13 @@ export async function readCsv(text: string) {
       break
     }
     if (row.length > 128) wide = true
+    table.push({ number: rows.length + 1, cells: new Map(row.slice(0, 128).map((value: string, i: number) =>
+      [column(i + 1), { value }])) })
     rows.push(row.slice(0, 128).map((v: string, index: number) =>
       column(index + 1) + (rows.length + 1) + '=' + JSON.stringify(v)
     ).join(' | '))
   }
   if (wide) notices.push('仅读取前 128 列。')
-  return { parts: [{ text: rows.join('\n') }], notices }
+  const totals = tableSums(table, question, notices.length === 1)
+  return { parts: [{ text: [...totals, ...rows].join('\n') }], notices }
 }
