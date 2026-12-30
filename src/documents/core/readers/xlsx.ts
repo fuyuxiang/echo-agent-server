@@ -1,8 +1,9 @@
+import { includes, type Selection } from '../locations.js'
 import { tableSums, type TableRow } from './table-sums.js'
 import { attr, elements, openOffice } from './office.js'
 
 /** 群文件只取单元格值，避免执行公式或展开未引用的内嵌文件。 */
-export async function readWorkbook(data: Buffer, check: () => void, question = '') {
+export async function readWorkbook(data: Buffer, check: () => void, question = '', scope?: Selection) {
   const pack = await openOffice(data)
   const book = await pack.xml('xl/workbook.xml')
   if (!book) throw new Error('无法读取工作簿')
@@ -12,6 +13,8 @@ export async function readWorkbook(data: Buffer, check: () => void, question = '
   const parts: { text: string }[] = []
   const notices = ['仅用可见单元格原值，未套用显示格式。公式值为缓存，另行标注重算结果。']
   const sheets = elements(book, 'sheet').filter(s => !s.getAttribute('state') || s.getAttribute('state') === 'visible')
+  const matches = sheets.filter(s => !scope?.sheet || s.getAttribute('name')?.normalize('NFKC') === scope.sheet)
+  if ((scope?.sheet || scope?.rows) && matches.length !== 1) return { parts, notices: ['请指定唯一可见工作表及所需范围。'] }
   const gaps = new Set<number>()
   let cellsLeft = 10000, charsLeft = 24000
   for (const [i, sheet] of sheets.entries()) {
@@ -20,6 +23,7 @@ export async function readWorkbook(data: Buffer, check: () => void, question = '
       break
     }
     check()
+    if (!matches.includes(sheet)) continue
     const path = links.get('worksheet:' + attr(sheet, 'id'))
     const xml = path && /^xl\/worksheets\/[^/]+\.xml$/.test(path) ? await pack.xml(path) : undefined
     if (!xml) {
@@ -33,13 +37,14 @@ export async function readWorkbook(data: Buffer, check: () => void, question = '
     const lines: string[] = []
     const table: TableRow[] = []
     for (const row of elements(xml, 'row')) {
-      if (hidden(row)) continue
+      if (hidden(row) || !includes(scope?.rows, Number(row.getAttribute('r')))) continue
       const values: string[] = []
       const record: TableRow = { number: Number(row.getAttribute('r')), cells: new Map() }
       for (const cell of elements(row, 'c')) {
         const ref = cell.getAttribute('r')
         if (!ref || !/^[A-Z]{1,3}\d+$/.test(ref)) continue
         const col = [...ref.replace(/\d+$/, '')].reduce((v, c) => v * 26 + c.charCodeAt(0) - 64, 0)
+        if (!includes(scope?.cols, col) || !includes(scope?.rows, Number(ref.replace(/^[A-Z]+/, '')))) continue
         if (columns.some(c => col >= Number(c.getAttribute('min')) && col <= Number(c.getAttribute('max')))) continue
         const type = cell.getAttribute('t')
         const raw = elements(cell, 'v')[0]?.textContent

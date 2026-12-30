@@ -16,6 +16,7 @@ export interface ReadOptions {
   check: () => void
   documentMode?: 'auto' | 'text' | 'layout'
   wordPageRender?: boolean
+  selection?: import('../locations.js').Selection
   maxImages?: number
   capture?: (data: Buffer, mime: string, page: number, form: 'embeddedImage' | 'pageImage') => Promise<boolean>
   describe?: (data: Buffer, mime: string, page?: number, form?: 'embeddedImage' | 'pageImage') => Promise<string>
@@ -76,7 +77,7 @@ export async function openOffice(data: Buffer) {
   // 只处理正文实际引用的位图。裁剪后的原图可能包含用户未展示的信息。
   async function image(blip: Element, links: Map<string, string>, options: ReadOptions, page = 0, index = 0) {
     const path = links.get('image:' + attr(blip, 'embed'))
-    if (!options.describe || !path || !/^(ppt|word)\/media\/[^/]+$/i.test(path)) return
+    if ((!options.describe && !options.capture) || !path || !/^(ppt|word)\/media\/[^/]+$/i.test(path)) return
     const parent = blip.parentNode as Element
     if (elements(parent, 'srcRect').some(rect => Array.from(rect.attributes).some(a => Number(a.value) !== 0))) return
     const bytes = await read(path, 5 * 1024 * 1024)
@@ -87,7 +88,14 @@ export async function openOffice(data: Buffer) {
       : null
     if (!mime) return
     options.check()
-    const describe = () => options.describe!(bytes, mime).catch(() => '')
+    const position = path.startsWith('word/') ? 0 : page
+    if (await options.capture?.(bytes, mime, position, 'embeddedImage')) {
+      options.check()
+      return null // Captured bytes are not a description and must not enter pageRead.
+    }
+    if (!options.describe) return
+    const describe = () => (options.documentMode ? options.describe!(bytes, mime, position, 'embeddedImage')
+      : options.describe!(bytes, mime)).catch(() => '')
     const result = await (options.pageRead ? options.pageRead(page, 'image-' + index, describe) : describe())
     options.check()
     return result.trim()

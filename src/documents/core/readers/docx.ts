@@ -1,3 +1,4 @@
+import { includes } from '../locations.js'
 import { children, elements, openOffice, type ReadOptions } from './office.js'
 
 /** 群内只读正文，按原段落、表格和图片位置引用。 */
@@ -27,15 +28,17 @@ export async function readWordBody(data: Buffer, options: ReadOptions) {
     const isTable = block.localName === 'tbl'
     if (!isTable && block.localName !== 'p') continue
     const label = isTable ? '表' + ++table : '段落' + ++paragraph
+    const filter = options.selection
+    if (filter?.block && (isTable !== (filter.block === 'table') || !includes(filter.rows, isTable ? table : paragraph))) continue
     const content = (node: Element) => elements(node, 't').map(t => t.textContent).join('').trim()
     const text = isTable ? elements(block, 'tr').map((row, i) =>
       '行' + (i + 1) + ' ' + elements(row, 'tc').map(content).join(' | ')
     ).join('\n') : content(block)
     if (text) lines.push(label + ' ' + text)
     for (const blip of elements(block, 'blip')) {
-      const description = images++ < 12 ? await pack.image(blip, refs, options, paragraph + table, images) : ''
+      const description = images++ < Math.min(12, options.maxImages ?? 12) ? await pack.image(blip, refs, options, paragraph + table, images) : ''
       if (description) lines.push(label + ' 图片 ' + description)
-      else gaps.add(label)
+      else if (description !== null && options.maxImages !== 0) gaps.add(label)
     }
   }
   const notices = ['仅解析正文段落和表格，未读批注、修订和页眉页脚。']

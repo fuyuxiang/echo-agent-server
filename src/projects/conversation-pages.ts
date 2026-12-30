@@ -1,3 +1,4 @@
+import { coverage, planReading, selection, visualPages, type ReadingPlan } from '../documents/core/index.js'
 import { boundDocument, pageList, requestedPages, type Reading } from './conversation-long-document.js'
 import { extname } from 'node:path'
 import { readWordBody } from '../kb/parsers/docx.js'
@@ -8,7 +9,11 @@ import { readCsv, readLines } from '../kb/parsers/text.js'
 import { readWorkbook } from '../kb/parsers/xlsx.js'
 import type { VisualOptions } from '../kb/parsers/office.js'
 
-type Options = VisualOptions & Reading & { describeSlide?: VisualOptions['describe'] }
+type Options = VisualOptions & Reading & {
+  describeSlide?: VisualOptions['describe']
+  plan?: ReadingPlan
+  shadow?: (summary: { prior: number; proposed: number; changed: boolean }) => void
+}
 type Report = { parts: { text: string; page?: number }[]; notices: string[] }
 
 function unread(reason: string): Report {
@@ -22,9 +27,12 @@ async function slides(data: Buffer, options: Options): Promise<Report> {
   options.pageRead?.record(visible)
   if (wanted && !visible.length) return unread('指定的第 ' + pageList(wanted) + ' 页不在可读范围内，当前可见 ' + structure.pages.length + ' 页。')
   const layout = options.full || /排版|布局|版式|整页|按页|逐页/.test(options.question ?? '')
-  const selected = visible.filter(p => p.visual || ((layout || wanted) && p.status !== 'blank')).map(p => p.page)
+  const prior = visible.filter(p => p.visual || ((layout || wanted) && p.status !== 'blank')).map(p => p.page)
+  const proposed = visualPages(options.plan ?? planReading({question: options.question ?? '', pages:wanted}), visible, options.full)
+  if (!options.plan) options.shadow?.({ prior:prior.length, proposed:proposed.length, changed:prior.join() !== proposed.join() })
+  const selected = options.plan ? proposed : prior
   const failures = new Map<SlideIssue, number[]>()
-  const attempted = selected.slice(0, 12)
+  const attempted = selected.slice(0, Math.min(12, options.maxImages ?? 12))
   const rendered = structure.skipped ? new Map<number, string>()
     : await renderSlides(data, structure.pages.length, attempted, {
       ...options, describe: options.describeSlide ?? options.describe,
@@ -33,7 +41,7 @@ async function slides(data: Buffer, options: Options): Promise<Report> {
       }
     })
   const { pages, units, hidden, skipped } = selected.length
-    ? await readPresentation(data, { ...options, rendered }) : structure
+    ? await readPresentation(data, { ...options, rendered, targetPages: options.plan ? attempted : wanted }) : structure
   const parts = new Map<number, string>()
   for (const unit of units) {
     if (unit.location.kind !== 'page_section' || !unit.location.page) continue
@@ -53,14 +61,17 @@ async function slides(data: Buffer, options: Options): Promise<Report> {
   }
   const covered = pages.filter(p => !wanted || wanted.includes(p.page))
   const blank = covered.filter(p => p.status === 'blank').map(p => p.page)
-  const gaps = covered.filter(p => p.status === 'failed' || p.status === 'partial').map(p => p.page)
+  const gaps = covered.filter(p => (!options.plan || selected.includes(p.page)) && (p.status === 'failed' || p.status === 'partial')).map(p => p.page)
   const unchecked = covered.filter(p => p.status !== 'blank' && !rendered.has(p.page)).map(p => p.page)
   const unselected = unchecked.filter(page => !selected.includes(page))
+  const recognized = [...rendered].filter(([,caption]) => caption).map(([page]) => page)
   const notices = [
+    ...options.plan ? coverage(pages.map(p => p.page), wanted, selected) : [],
     '可见页序共 ' + pages.length + ' 页，取得内容 ' + parts.size + ' 页，跳过隐藏页 ' + hidden + ' 页和讲者备注。',
     wanted ? '仅分析指定的第 ' + pageList(wanted) + ' 页，范围内可见 ' + visible.length + ' 页。' : '',
     selected.length > 12 ? '整页图像每轮最多 12 页，可继续询问“第 ' + selected[12] + ' 到 ' + Math.min(selected[12] + 11, pages.length) + ' 页”。' : '',
-    rendered.size ? '已取得整页识别的页码为 ' + pageList([...rendered.keys()]) + '。' : '',
+    recognized.length ? '已取得整页识别的页码为 ' + pageList(recognized) + '。' : '',
+    selected.length > attempted.length && attempted.length < 12 ? '受图像预算限制，本轮未处理第 ' + pageList(selected.slice(attempted.length)) + ' 页图像。' : '',
     unchecked.length ? '未核对整页版式的页码为 ' + pageList(unchecked) + '。' : '',
     ...Array.from(failures, ([code, pages]) => '第 ' + pageList(pages) + ' 页未核对（' + slideIssues[code] + '）。'),
     unselected.length ? '第 ' + pageList(unselected) + ' 页本轮仅读取文字，可指定页码或选择逐项分析。' : '',
@@ -76,8 +87,14 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
   switch (ext) {
     case '.ppt': return unread('请先将旧版演示文稿转换为 PPTX。')
     case '.pptx': return slides(data, options)
-    case '.docx': return readWordBody(data, options)
-    case '.xlsx': return readWorkbook(data, options.check, options.question)
+    case '.docx': {
+      if (options.targetPages) return unread('Word 分页不可用，未扩大到全文。')
+      const result = await readWordBody(data, options)
+      if (options.plan?.visual === 'page') result.notices.push('Word 分页不可用，未核对整页版式。')
+      if (options.plan?.visual === 'none') result.notices.push('本轮未请求图像识别。')
+      return result
+    }
+    case '.xlsx': return readWorkbook(data, options.check, options.question, options.selection)
     case '.pdf': {
       const { readPdfPages } = await import('../kb/parsers/pdf.js')
       options.check()
@@ -89,7 +106,7 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
       if (ext === '.csv' && data.length > 512 * 1024) return unread('CSV 超过 512 KiB，请拆分后再分析。')
       const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
       if (text.includes('\0')) return unread('无法读取，请提供 UTF-8 文本。')
-      return ext === '.csv' ? readCsv(text, options.question) : readLines(text)
+      return ext === '.csv' ? readCsv(text, options.question, options.selection) : readLines(text, options.selection)
     }
     default: return unread('暂不支持该文档格式。')
   }
@@ -108,9 +125,9 @@ export async function analyzeDocument(file: { name: string; mime: string; data: 
   if (file.data.length > 5 * 1024 * 1024) return unread('文件超过 5 MiB。')
   if (!file.data.length) return unread('文件为空。')
   const reasons = new Set<string>()
-  const describe = async (bytes: Buffer, mime: string) => {
+  const describe: VisualOptions['describe'] = async (bytes, mime, page, form) => {
     try {
-      return (await options.describe(bytes, mime)).trim()
+      return (await (options.documentMode ? options.describe(bytes, mime, page, form) : options.describe(bytes, mime))).trim()
     } catch (error) {
       if (error instanceof Error) {
         if ('code' in error && error.code === 'quota_exceeded') reasons.add('识图配额不足')
@@ -125,9 +142,16 @@ export async function analyzeDocument(file: { name: string; mime: string; data: 
   let report: Report
   try {
     const ext = extname(file.name).toLowerCase()
-    const targetPages = ['.pptx', '.pdf'].includes(ext) ? requestedPages(options.question ?? '') : undefined
+    const question = options.question ?? ''
+    const plan = options.documentMode && planReading({ question, mode:options.documentMode, pages:options.targetPages, full:options.full })
+    if (plan && !plan.allowTransfer) return unread(plan.blocked ?? '本轮仅限本机处理，未外发。')
+    const scope = plan && selection(question, ext)
+    if (scope?.error) return unread(scope.error)
+    const targetPages = plan ? plan.pages : ['.pptx', '.pdf'].includes(ext) ? requestedPages(question) : undefined
+    if (targetPages && !['.pptx','.pdf','.docx'].includes(ext)) return unread('当前格式不支持页码定位，请指定行号或单元格。')
     if (targetPages && !targetPages.length) return unread('请按正序指定有效页码，每次至多 100 页。')
-    report = await parse(ext, file.data, { ...options, check, describe, describeSlide: options.describe, targetPages })
+    report = await parse(ext, file.data, { ...options, check, describe, describeSlide: options.describe, targetPages,
+      selection:scope, plan, maxImages:plan?.visual === 'none' ? 0 : options.maxImages })
   } catch (error) {
     if (stopped) throw error
     check()

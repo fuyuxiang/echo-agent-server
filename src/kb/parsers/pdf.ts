@@ -67,25 +67,35 @@ export async function readPdfPages(data: Buffer, options: VisualOptions) {
       if (!layer) missingText.push(page)
       let caption = ''
       const size = pages.find(p => p.pageNumber === page)
-      if (size && size.width > 0 && size.height > 0) {
+      let captured = false
+      if (index >= (options.maxImages ?? 12) && options.documentMode) {
+        // No screenshot or provider call in text-only mode.
+      } else if (size && size.width > 0 && size.height > 0) {
         const scale = 1600 / Math.max(size.width, size.height)
         const preview = await parser.getScreenshot({ partial, scale, imageBuffer: true, imageDataUrl: false }).catch(() => undefined)
         const bytes = preview?.pages[0]?.data
         options.check()
         if (bytes?.length && bytes.length <= 5 * 1024 * 1024) {
-          const read = () => options.describe(Buffer.from(bytes), 'image/png').catch(() => '')
-          caption = await (options.pageRead ? options.pageRead(page, 'pdf', read) : read())
+          const png = Buffer.from(bytes)
+          captured = await options.capture?.(png, 'image/png', page, 'pageImage') ?? false
+          if (!captured) {
+            const read = () => (options.documentMode ? options.describe(png, 'image/png', page, 'pageImage')
+              : options.describe(png, 'image/png')).catch(() => '')
+            caption = await (options.pageRead ? options.pageRead(page, 'pdf', read) : read())
+          }
           options.check()
         }
-        if (!caption) missed.push(page)
+        if (!caption && !captured) missed.push(page)
       } else if (index < 12) missed.push(page)
       const content = [text, caption && '页面识别 ' + caption].filter(Boolean).join('\n')
       if (content) parts.push({ text: content, page })
-      options.pageRead?.record([{ page, status: !content ? 'failed' : !caption || !layer ? 'partial' : 'read' }])
+      if (!captured) options.pageRead?.record([{ page, status: !content ? 'failed' : !caption || !layer ? 'partial' : 'read' }])
     }
     if (!requested && total > 100) notices.push('共 ' + total + ' 页，仅解析前 100 页。')
     if (missingText.length) notices.push('文字层未读页码为 ' + missingText.join('、') + '。')
-    if (selected.length > 12) notices.push('本轮所选范围自第 ' + selected[12] + ' 页起未核对图像，可继续询问“第 ' +
+    if (options.maxImages === 0) notices.push('本轮未请求图像识别，仅处理文字层。')
+    else if (options.maxImages != null && options.maxImages < 12 && selected.length > options.maxImages) notices.push('受图像预算限制，第 ' + selected[options.maxImages] + ' 页起未核对图像。')
+    else if (selected.length > 12) notices.push('本轮所选范围自第 ' + selected[12] + ' 页起未核对图像，可继续询问“第 ' +
       selected[12] + ' 到 ' + Math.min(total,selected[12]+11) + ' 页”。')
     if (missed.length) notices.push('未能识别图像的页码为 ' + missed.join('、') + '。')
     return { parts, notices }

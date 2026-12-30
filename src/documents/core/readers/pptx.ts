@@ -61,7 +61,7 @@ export async function readPresentation(buf: Buffer, options: ReadOptions & { ren
   const pages: SlideStatus[] = []
   const units: ParserUnit[] = []
   let hidden = 0
-  let imagesLeft = 12
+  let imagesLeft = Math.min(12, options.maxImages ?? 12)
   const order = elements(list, 'sldId')
   for (const id of order.slice(0, 200)) {
     options.check()
@@ -100,15 +100,18 @@ export async function readPresentation(buf: Buffer, options: ReadOptions & { ren
     const location = { kind: 'page_section' as const, page, section: 'slide' }
     if (text) units.push({ text, location })
     const whole = options.rendered?.get(page)
+    let captured = 0
+    const wholeReady = options.rendered?.has(page)
     const captions: string[] = whole ? [whole] : []
-    for (const [index, image] of (!whole && options.describe && (!options.targetPages || options.targetPages.includes(page)) ? images.slice(0, imagesLeft) : []).entries()) {
+    for (const [index, image] of (!wholeReady && (options.describe || options.capture) && (!options.targetPages || options.targetPages.includes(page)) ? images.slice(0, imagesLeft) : []).entries()) {
       imagesLeft--
       const caption = await pack.image(image, refs, options, page, index)
       if (caption) captions.push(caption)
+      if (caption === null) captured++
     }
     if (captions.length) units.push({ text: captions.join('\n'), location, modality: 'caption' })
-    const read = text || captions.length
-    const missed = incomplete || charts.length > 20 || (!whole && captions.length < images.length) ||
+    const read = text || captions.length || captured || wholeReady
+    const missed = incomplete || charts.length > 20 || (!wholeReady && captions.length + captured < images.length) ||
       (!read && ['sp', 'pic', 'graphicFrame', 'cxnSp'].some(name => elements(body, name).length))
     pages.push({ page, images: images.length, visual: !!(images.length || charts.length || elements(body, 'pic').length), status: missed ? read ? 'partial' : 'failed' : read ? 'read' : 'blank' })
   }
