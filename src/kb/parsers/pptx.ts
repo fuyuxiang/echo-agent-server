@@ -5,6 +5,7 @@ export interface SlideStatus {
   page: number
   status: 'read' | 'partial' | 'failed' | 'blank'
   images: number
+  visual?: boolean
 }
 
 function text(root: Element) {
@@ -50,7 +51,7 @@ function slideText(slide: Element) {
   return lines
 }
 
-export async function readPresentation(buf: Buffer, options: ReadOptions = { check() {} }) {
+export async function readPresentation(buf: Buffer, options: ReadOptions & { rendered?: Map<number, string> } = { check() {} }) {
   const pack = await openOffice(buf)
   const main = 'ppt/presentation.xml'
   const manifest = await pack.xml(main)
@@ -98,17 +99,18 @@ export async function readPresentation(buf: Buffer, options: ReadOptions = { che
     const text = content.join('\n').trim()
     const location = { kind: 'page_section' as const, page, section: 'slide' }
     if (text) units.push({ text, location })
-    const captions: string[] = []
-    for (const image of images.slice(0, imagesLeft)) {
+    const whole = options.rendered?.get(page)
+    const captions: string[] = whole ? [whole] : []
+    for (const image of !whole && options.describe ? images.slice(0, imagesLeft) : []) {
       imagesLeft--
       const caption = await pack.image(image, refs, options)
       if (caption) captions.push(caption)
     }
     if (captions.length) units.push({ text: captions.join('\n'), location, modality: 'caption' })
     const read = text || captions.length
-    const missed = incomplete || charts.length > 20 || captions.length < images.length ||
+    const missed = incomplete || charts.length > 20 || (!whole && captions.length < images.length) ||
       (!read && ['sp', 'pic', 'graphicFrame', 'cxnSp'].some(name => elements(body, name).length))
-    pages.push({ page, images: images.length, status: missed ? read ? 'partial' : 'failed' : read ? 'read' : 'blank' })
+    pages.push({ page, images: images.length, visual: !!(images.length || charts.length || elements(body, 'pic').length), status: missed ? read ? 'partial' : 'failed' : read ? 'read' : 'blank' })
   }
   options.check()
   return { units, pages, hidden, skipped: order.length - pages.length - hidden }

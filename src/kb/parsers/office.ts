@@ -80,5 +80,5 @@ export async function openOffice(data: Buffer) {
     return result.trim()
   }
 
-  return { xml, relations, image }
+  return { xml, relations, image, names: Object.keys(zip.files) }
 }

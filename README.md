@@ -77,6 +77,8 @@ node --env-file=.env --import tsx src/server.ts
 | `ECHO_CORS_ORIGINS` | 跨域白名单；留空只允许同源。 |
 | `ECHO_COOKIE_SECURE` | HTTPS 部署保持默认 `true`；纯 HTTP 内网入口必须显式设为 `false`，否则刷新 cookie 会被浏览器丢弃。 |
 | `ECHO_TRUST_PROXY_HOPS` | Fastify 前可信反向代理层数；直连为 `0`，单层 Nginx/Caddy 为 `1`。不要填写不受控的代理层数。 |
+| `ECHO_SLIDE_RENDER` | Docker 可选构建参数，默认 0。构建时设置 `--build-arg ECHO_SLIDE_RENDER=1` 安装 bubblewrap、LibreOffice Impress 和 Noto CJK 字体。需允许非特权用户命名空间。隔离失败、存在外链、页数不符或转换超过 25 秒时只做结构和允许的内嵌图片分析。 |
+| `ECHO_SOFFICE_PATH` | macOS 本地验证可指定受信任的 LibreOffice 可执行文件，默认使用 `/Applications/LibreOffice.app/Contents/MacOS/soffice`，通过 sandbox-exec 禁用联网。 |
 | `ECHO_DEBIAN_MIRROR` | Dockerfile 构建参数；受限网络下替换 Debian 源地址，例如 `http://mirrors.aliyun.com/debian`。 |
 | `ECHO_DISABLE_LOGIN_THROTTLE` | 仅 `eval`/CI 用，设为 `1` 关闭登录限流；生产保持默认关闭。 |
 | `ECHO_ACCESS_TTL` / `ECHO_REFRESH_TTL_MS` | access token 有效期（默认 `1h`）与 refresh token 有效期（默认 30 天）。 |

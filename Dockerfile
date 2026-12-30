@@ -25,6 +25,8 @@ RUN npm prune --omit=dev
 
 FROM node:22-bookworm-slim AS runtime
 
+ARG ECHO_SLIDE_RENDER=0
+
 ARG ECHO_DEBIAN_MIRROR
 
 ENV NODE_ENV=production \
@@ -42,6 +44,7 @@ RUN if [ -n "$ECHO_DEBIAN_MIRROR" ]; then \
     fi \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
+    && if [ "$ECHO_SLIDE_RENDER" = 1 ]; then apt-get install -y --no-install-recommends bubblewrap libreoffice-impress fonts-noto-cjk; fi \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/data/storage /app/data/models /app/backups \
     && chown -R node:node /app

@@ -1,11 +1,12 @@
 import { extname } from 'node:path'
 import { readWordBody } from '../kb/parsers/docx.js'
+import { renderSlides } from '../kb/parsers/slide-render.js'
 import { readPresentation } from '../kb/parsers/pptx.js'
 import { readCsv, readLines } from '../kb/parsers/text.js'
 import { readWorkbook } from '../kb/parsers/xlsx.js'
 import type { ReadOptions } from '../kb/parsers/office.js'
 
-type Options = Required<ReadOptions> & { signal: AbortSignal }
+type Options = Required<ReadOptions> & { signal: AbortSignal; full?: boolean; question?: string }
 type Report = { parts: { text: string; page?: number }[]; notices: string[] }
 
 function unread(reason: string): Report {
@@ -13,18 +14,36 @@ function unread(reason: string): Report {
 }
 
 async function slides(data: Buffer, options: Options): Promise<Report> {
-  const { pages, units, hidden, skipped } = await readPresentation(data, options)
+  const structure = await readPresentation(data, { check: options.check })
+  const layout = options.full || /排版|布局|版式/.test(options.question ?? '')
+  const selected = structure.pages.filter(p => p.visual || (layout && p.status !== 'blank')).map(p => p.page)
+  const rendered = structure.skipped ? new Map<number, string>()
+    : await renderSlides(data, structure.pages.length, selected.slice(0, 12), options)
+  const { pages, units, hidden, skipped } = selected.length
+    ? await readPresentation(data, { ...options, rendered }) : structure
   const parts = new Map<number, string>()
   for (const unit of units) {
     if (unit.location.kind !== 'page_section' || !unit.location.page) continue
     const page = unit.location.page
-    const text = (unit.modality ? '图片识别 ' : '') + unit.text
+    const original = parts.get(page) ?? ''
+    const whole = unit.modality && rendered.has(page)
+    let text = (whole ? '整页识别 ' : unit.modality ? '图片识别 ' : '') + unit.text
+    if (whole && original.includes('图表缓存')) {
+      const values = Array.from(original.matchAll(/=(\-?\d+(?:\.\d+)?)/g), m => Number(m[1]))
+      const observed = unit.text.match(/-?\d+(?:\.\d+)?/g)?.map(Number)
+      if (values.length && observed?.length && values.some(v => !observed.includes(v))) {
+        text += '\n图表缓存和页面识别数字存在差异，请对照原图核实。'
+      }
+    }
     parts.set(page, [parts.get(page), text].filter(Boolean).join('\n'))
   }
   const blank = pages.filter(p => p.status === 'blank').map(p => p.page)
   const gaps = pages.filter(p => p.status === 'failed' || p.status === 'partial').map(p => p.page)
+  const unchecked = pages.filter(p => p.status !== 'blank' && !rendered.has(p.page)).map(p => p.page)
   const notices = [
-    '可见页序共 ' + pages.length + ' 页，取得内容 ' + parts.size + ' 页，跳过隐藏页 ' + hidden + ' 页和讲者备注。未核对整页版式。',
+    '可见页序共 ' + pages.length + ' 页，取得内容 ' + parts.size + ' 页，跳过隐藏页 ' + hidden + ' 页和讲者备注。',
+    rendered.size ? '已取得整页识别的页码为 ' + [...rendered.keys()].join('、') + '。' : '',
+    unchecked.length ? '未核对整页版式的页码为 ' + unchecked.join('、') + '。' : '',
     blank.length ? '空白页为 ' + blank.join('、') + '。' : '',
     gaps.length ? '未能完整识别的页码为 ' + gaps.join('、') + '。' : '',
     skipped ? '达到上限，另有 ' + skipped + ' 页未检查。' : ''
@@ -84,7 +103,7 @@ export async function analyzeDocument(file: { name: string; mime: string; data: 
 
   let report: Report
   try {
-    report = await parse(extname(file.name).toLowerCase(), file.data, { check, describe, signal: options.signal })
+    report = await parse(extname(file.name).toLowerCase(), file.data, { ...options, check, describe })
   } catch (error) {
     if (stopped) throw error
     check()
