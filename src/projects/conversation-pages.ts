@@ -21,7 +21,7 @@ async function slides(data: Buffer, options: Options): Promise<Report> {
   const visible = structure.pages.filter(p => !wanted || wanted.includes(p.page))
   options.pageRead?.record(visible)
   if (wanted && !visible.length) return unread('指定的第 ' + pageList(wanted) + ' 页不在可读范围内，当前可见 ' + structure.pages.length + ' 页。')
-  const layout = options.full || /排版|布局|版式/.test(options.question ?? '')
+  const layout = options.full || /排版|布局|版式|整页|按页|逐页/.test(options.question ?? '')
   const selected = visible.filter(p => p.visual || ((layout || wanted) && p.status !== 'blank')).map(p => p.page)
   const failures = new Map<SlideIssue, number[]>()
   const attempted = selected.slice(0, 12)

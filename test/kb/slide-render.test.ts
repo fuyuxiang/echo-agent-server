@@ -97,3 +97,18 @@ it('keeps an available page when vision is empty or fails on another page', asyn
   await renderSlides(await deck(), 2, [1], { signal, check, describe, onSlideFailure }, convert)
   expect(errors).toEqual([['vision_failed',2],['vision_empty',1]])
 })
+
+it('includes plain text slides when the user explicitly asks to review entire pages', async () => {
+  const renderer = await import('../../src/kb/parsers/slide-render.js')
+  const render = vi.spyOn(renderer, 'renderSlides').mockResolvedValue(new Map())
+  try {
+    const { analyzeDocument } = await import('../../src/projects/conversation-pages.js')
+    const file = { name: 'deck.pptx', mime: '', data: await deck() }
+    for (const question of ['分析简报', '请核对整页', '按页读取简报', '请逐页分析']) {
+      await analyzeDocument(file, { signal, check, describe: async () => '', question })
+      const pages = render.mock.calls.at(-1)![2]
+      expect(pages.includes(1)).toBe(question !== '分析简报')
+      expect(pages).not.toContain(10) // blank
+    }
+  } finally { render.mockRestore() }
+})
