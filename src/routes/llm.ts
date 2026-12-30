@@ -6,8 +6,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { ok, fail } from '../reply.js'
 import type { AuthedRequest } from '../auth/jwt.js'
-import { desktopChatModels, resolveChatConfig } from '../models/chat-config.js'
-import { arkAgentPlanModels, isArkAgentPlanBaseUrl } from '../models/ark-agent-plan.js'
+import { documentCapabilities } from '../models/document-capabilities.js'
+import { desktopChatModels, forwardedChatModel, resolveChatConfig } from '../models/chat-config.js'
 
 /**
  * OpenAI-compatible chat proxy.
@@ -22,6 +22,16 @@ const OpenAiMessage = z
     role: z.enum(['system', 'developer', 'user', 'assistant', 'tool'])
   })
   .catchall(z.unknown())
+
+const DocumentMessages = z.array(z.object({
+  role:z.enum(['system','developer','user']),
+  content:z.union([z.string(),z.array(z.discriminatedUnion('type', [
+    z.object({type:z.literal('text'),text:z.string()}).strict(),
+    z.object({type:z.literal('image_url'),image_url:z.object({
+      url:z.string().regex(/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+=*$/),detail:z.enum(['auto','high','low']).optional()
+    }).strict()}).strict()
+  ]))])
+}).strict())
 
 const ChatBody = z
   .object({
@@ -87,11 +97,20 @@ export function registerLlmRoutes(app: FastifyInstance): void {
         extra?: Record<string, unknown>
       }
       const chatProtocol = ['chat', 'responses', 'anthropic'].includes(protocol)
-      let upstreamModel = m.model
-      if (chatProtocol && isArkAgentPlanBaseUrl(m.baseUrl) && incoming.model !== undefined) {
-        const selected = arkAgentPlanModels.find(model => model.id === incoming.model)
-        if (!selected) return proxyError(reply, openAiCompatible, 400, 4001, '该模型不在组织可用模型列表中')
-        upstreamModel = selected.upstreamId
+      const upstreamModel = chatProtocol ? forwardedChatModel(m, incoming.model) : m.model
+      if (!upstreamModel) return proxyError(reply, openAiCompatible, 400, 4001, '该模型不在组织可用模型列表中')
+      const revision = req.headers['x-echo-document-revision']
+      if (revision !== undefined) {
+        const snapshot = documentCapabilities(db, app.deps.cfg, {...m, model:upstreamModel})
+        const doc = DocumentMessages.safeParse(incoming.messages)
+        if (!doc.success || extra || incoming.tools || incoming.functions) {
+          return proxyError(reply, openAiCompatible, 400, 4001, '文档分析仅支持文字和内嵌页图')
+        }
+        const images = doc.data.reduce((count, message) => count + (typeof message.content === 'string' ? 0
+          : message.content.filter(part => part.type === 'image_url').length), 0)
+        if (protocol !== 'chat' || revision !== snapshot.revision || images > snapshot.mainImages) {
+          return proxyError(reply, openAiCompatible, 409, 4091, '图文接收模型或能力已变化，请重新确认')
+        }
       }
       const upstreamBody: Record<string, any> = {
         ...incoming,
@@ -133,6 +152,7 @@ export function registerLlmRoutes(app: FastifyInstance): void {
         try {
           upstream = await meteredFetch(target, {
             method: 'POST',
+            ...(revision !== undefined && {redirect:'error'}),
             headers: {
               'content-type': 'application/json',
               authorization: `Bearer ${m.key}`,
@@ -255,6 +275,15 @@ export function registerLlmRoutes(app: FastifyInstance): void {
     if(!hasFile)return proxyError(reply,true,400,4001,'缺少音频文件')
     form.append('model',model)
     try{const upstream=await meteredFetch(`${m.baseUrl}/audio/transcriptions`,{method:'POST',headers:{authorization:`Bearer ${m.key}`},body:form,signal:AbortSignal.timeout(120000)},{source:'transcription',protocol:'transcription',model,units:{inputBytes:bytes}});const buffer=Buffer.from(await upstream.arrayBuffer());return reply.code(upstream.status).header('content-type',upstream.headers.get('content-type')??'application/json').send(buffer)}catch(e){return proxyError(reply,true,e instanceof QuotaError?429:502,5021,e instanceof QuotaError?e.message:'音频上游调用失败')}
+  })
+  app.get('/api/v1/llm/document-capabilities', routeOptions, async (req, reply) => {
+    const chat = resolveChatConfig(db, app.deps.cfg)
+    const model = forwardedChatModel(chat, (req.query as {model?:string}).model)
+    if (!chat.configured || !model || !JSON.parse(settings(db).protocols).includes('chat')) {
+      return reply.code(409).send(fail(4091, '当前连接不可用'))
+    }
+    reply.header('cache-control', 'no-store')
+    return reply.send(ok(documentCapabilities(db, app.deps.cfg, {...chat, model})))
   })
   app.get('/api/v1/llm/v1/models',routeOptions,async(_req,reply)=>{
     const m=resolveChatConfig(db,app.deps.cfg)

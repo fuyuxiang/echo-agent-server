@@ -194,6 +194,16 @@ function SectionForm({ cfg, reload, section }: SectionProps & { section: Section
     finally { setBusy(null) }
   }
 
+  const verifyDocuments = async (model: string) => {
+    if (dirty || !cfg.revision) return
+    setBusy('test')
+    try {
+      await ops.testDocuments(model, cfg.revision)
+      await reload()
+    } catch { /* API errors are displayed in place. */ }
+    finally { setBusy(null) }
+  }
+
   const fields = <Form form={form} name={'model-' + section} layout="vertical" initialValues={initialValues(cfg, section)}
     disabled={!!busy} onValuesChange={() => { setDirty(true); setTest(null) }} onFinish={save}>
     {section === 'advanced' ? <AdvancedFields cfg={cfg} /> : <>
@@ -220,6 +230,19 @@ function SectionForm({ cfg, reload, section }: SectionProps & { section: Section
     : check ? (check.success ? '验证成功' : '验证未通过') : '已配置，待验证'
   return <Card title={label} extra={<Tag color={dirty ? 'processing' : !check ? 'default' : check.success ? 'success' : 'error'}>{status}</Tag>}>
     {fields}
+    {section === 'chat' && !!cfg.documentModels?.length && <>
+      <h3>主模型图文验证</h3>
+      <p className="echo-help">仅向已保存的接收服务发送合成样本，最多调用三次，可能产生费用。结果保留 24 小时，服务重启后需重新验证。</p>
+      {cfg.documentModels.map(item => <div key={item.model}><Space wrap>
+        <span>{item.model} · {item.host}</span>
+        <Tag color={item.mainImages ? 'success' : 'default'}>{{
+          unknown: '未验证', unsupported: '未通过图文验证', temporary: '暂不可用，稍后重试',
+          verified: '已验证，每次最多 ' + item.mainImages + ' 张'
+        }[item.status]}</Tag>
+        {item.checkedAt && <span className="echo-help">{fmtTime(item.checkedAt)}</span>}
+        <Button disabled={dirty || !!busy} onClick={() => verifyDocuments(item.model)}>验证 {item.model} 图文</Button>
+      </Space></div>)}
+    </>}
   </Card>
 }
 

@@ -1,4 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { recordProbe, documentCapabilities, type ProbeStatus } from './document-capabilities.js'
+import { extractJson } from './structured-chat.js'
+import type { Config } from '../config.js'
+import type { EffectiveChatConfig } from './chat-config.js'
+import { randomInt, randomUUID } from 'node:crypto'
 import type { DB } from '../db/index.js'
 import { meteredFetch } from '../gateway/usage.js'
 import { modelRow, type CheckTarget } from './model-settings.js'
@@ -70,4 +74,68 @@ export async function checkConnection(db: DB, target: CheckTarget, connection: C
       VALUES(?,?,?,?,?,?,?,?)`).run(randomUUID(), target, revision, Number(success), httpStatus, latencyMs, message, checkedAt)
   }
   return { target, success, httpStatus, latencyMs, message, revision, checkedAt, stale, draft }
+}
+
+async function probeSample() {
+  const { createCanvas } = await import('@napi-rs/canvas')
+  const canvas = createCanvas(336, 160)
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0, 0, 336, 160)
+  const top = randomInt(2) === 0
+  let text = top ? '上' : '下'
+  for (let i = 0; i < 5; i++) {
+    const color = randomInt(4)
+    text += '红绿蓝黑'[color]
+    ctx.fillStyle = ['red', 'green', 'blue', 'black'][color]
+    ctx.fillRect(16 + 64 * i, top ? 16 : 96, 48, 48)
+  }
+  return { text, url: 'data:image/png;base64,' + canvas.toBuffer('image/png').toString('base64') }
+}
+
+// Explicit administrator action only. Neither the image keys nor the expected
+// answer are taken from user data. Pixel values never appear in the prompt.
+export async function probeDocuments(db: DB, cfg: Config, chat: EffectiveChatConfig,
+  current: () => boolean) {
+  const previous = documentCapabilities(db, cfg, chat)
+  if (previous.status === 'temporary') return previous
+  let mainImages = 0
+  let status: ProbeStatus = 'unsupported'
+  try {
+    for (const count of [0, 1, 2]) {
+      const samples: Awaited<ReturnType<typeof probeSample>>[] = []
+      while (samples.length < count) {
+        const sample = await probeSample()
+        if (!samples.some(s => s.text === sample.text)) samples.push(sample)
+      }
+      const marker = randomUUID()
+      const text = JSON.stringify({marker, task:'只返回 JSON。mode 为 general，answer 原样抄写 marker，factQuestion 留空。' +
+        'observations 按图片顺序列出 {id:"probe-1",page:1,text:"位置与颜色"}，从 1 起逐图递增。' +
+        'text 先写上或下表示色块在图片上半或下半，再从左至右各写一个色名（红、绿、蓝、黑），不要分隔。没有图则返回空数组。'})
+      const content = count ? [{ type:'text', text }, ...samples.map(s => ({type:'image_url',image_url:{url:s.url}}))] : text
+      if (!current()) return
+      const res = await meteredFetch(chat.baseUrl + '/chat/completions', {
+        method:'POST', redirect:'error', signal:AbortSignal.timeout(20_000),
+        headers:{'content-type':'application/json',authorization:'Bearer ' + chat.key},
+        body:JSON.stringify({model:chat.model,max_tokens:512,temperature:0,stream:false,messages:[{role:'user',content}]})
+      }, {source:'connection_test',model:chat.model!,estimatedTokens:Buffer.byteLength(text)+512+4096*count,
+        units:{inputImages:count}})
+      if (!res.ok) {
+        await res.body?.cancel()
+        if (res.status !== 400 && res.status !== 422) status = 'temporary'
+        break
+      }
+      const reply = await res.json() as { choices?: Array<{message?: {content?: string}}> }
+      const result = extractJson(reply.choices?.[0]?.message?.content ?? '') as Record<string, unknown> | null
+      const observations = result?.observations
+      if (result?.mode !== 'general' || result.answer !== marker || result.factQuestion !== '' ||
+        !Array.isArray(observations) || observations.length !== count ||
+        !samples.every(({text}, i) => observations[i]?.id === 'probe-' + (i+1) &&
+          observations[i]?.page === i+1 && observations[i]?.text === text)) break
+      if (count) { mainImages = count; status = 'verified' }
+    }
+  } catch { status = 'temporary' }
+  if (!current()) return
+  recordProbe(db, cfg, chat, status, status === 'verified' ? mainImages : 0)
+  return documentCapabilities(db, cfg, chat)
 }

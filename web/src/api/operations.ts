@@ -35,6 +35,8 @@ export const getGatewaySettings = (): Promise<any> => client.get('/api/v1/gatewa
 export const putGatewaySettings = (body: unknown): Promise<any> => client.put('/api/v1/gateway/settings', body);
 export const testModel = (target: ModelTarget, draft?: Record<string, unknown>): Promise<ConnectionCheck> =>
     client.post('/api/v1/admin/model-config/test', { target, draft });
+export const testDocuments = (model: string, revision: number): Promise<unknown> =>
+    client.post('/api/v1/admin/model-config/test-documents', { model, revision });
 export interface ProcessingJob {
     id: string;
     docId: string;

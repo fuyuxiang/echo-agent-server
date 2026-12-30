@@ -14,7 +14,7 @@ import client from '../api/client'
 import { saveAuth } from '../store/auth'
 
 vi.mock('../api',()=>({getModelConfig:vi.fn(),putModelConfig:vi.fn(),listUsers:vi.fn(),previewUserDeletion:vi.fn(),deleteUser:vi.fn(),listGroups:vi.fn(),importMembers:vi.fn()}))
-vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),getUsage:vi.fn()}))
+vi.mock('../api/operations',()=>({getGatewaySettings:vi.fn(),testModel:vi.fn(),testDocuments:vi.fn(),getUsage:vi.fn()}))
 vi.mock('../api/client',()=>({default:{get:vi.fn(),post:vi.fn()}}))
 const renderPage=(element:React.ReactNode,path='/')=>render(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>)
 beforeEach(()=>{
@@ -225,3 +225,15 @@ describe('complete administration journeys',()=>{
   expect(screen.getByText('包校验失败')).toBeInTheDocument()
  })
 })
+
+it('shows the saved recipient and cost notice before an explicit visual capability test', async () => {
+  vi.mocked(api.getModelConfig).mockResolvedValue({configured:true,chatProvider:'openai',chatModel:'live',revision:9,
+    embedModel:'embed',embedDim:1024,hasCredential:true,proxied:true,
+    documentModels:[{model:'live',host:'upstream.test',status:'unknown',mainImages:0}]})
+  renderPage(<ModelConfig/>)
+  expect(await screen.findByText(/upstream.test/)).toBeVisible()
+  expect(screen.getByText(/合成样本.*费用/)).toBeVisible()
+  expect(ops.testDocuments).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button',{name:/验证 live 图文/}))
+  expect(ops.testDocuments).toHaveBeenCalledWith('live',9)
+}, 20000)

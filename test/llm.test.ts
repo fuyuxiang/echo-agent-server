@@ -271,3 +271,35 @@ describe('model SSE deadlines and accounting', () => {
     }
   })
 })
+
+it('reports the actual forwarding model and blocks a stale document connection before any external call', async () => {
+  const headers = { authorization: 'Bearer ' + accessToken }
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  Object.assign(app.deps.cfg, {documentPlanner:true,directDocumentVision:true})
+  const url = '/api/v1/llm/document-capabilities?model=other'
+  expect((await app.inject({url})).statusCode).toBe(401)
+  const current = (await app.inject({url,headers})).json().data
+  expect(current).toMatchObject({ model:'approved-model',host:'upstream.example',mainImages:0,status:'unknown' })
+  expect(current.revision).toMatch(/^[a-f0-9]{64}$/)
+  const invalid = await app.inject({url:'/api/v1/llm/v1/chat/completions', method:'POST',
+    headers:{...headers,'x-echo-document-revision':'old'},
+    payload:{ model:'other',messages:[{role:'user',content:'private'}] }})
+  expect(invalid.statusCode).toBe(409)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('accepts text-only document calls on unverified connections, rejecting images, external URLs and files', async () => {
+  const headers = { authorization: 'Bearer ' + accessToken }
+  const fetch = vi.fn(async () => Response.json({ choices:[] }))
+  vi.stubGlobal('fetch', fetch)
+  const revision = (await app.inject({url:'/api/v1/llm/document-capabilities',headers})).json().data.revision
+  const send = (content:unknown) => app.inject({url:'/api/v1/llm/v1/chat/completions', method:'POST',
+    headers:{...headers,'x-echo-document-revision':revision},
+    payload:{ messages:[{role:'user',content}] }})
+  expect((await send('text')).statusCode).toBe(200)
+  expect((await send([{type:'image_url',image_url:{url:'data:image/png;base64,dGVzdA=='}}])).statusCode).toBe(409)
+  expect((await send([{type:'image_url',image_url:{url:'https://other.example/image'}}])).statusCode).toBe(400)
+  expect((await send([{type:'file',file_id:'file'}])).statusCode).toBe(400)
+  expect(fetch).toHaveBeenCalledTimes(1)
+})

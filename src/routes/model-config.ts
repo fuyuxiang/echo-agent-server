@@ -7,10 +7,11 @@ import { decryptSecret, deriveKey } from '../crypto.js'
 import { requireAdmin, type AuthedRequest } from '../auth/jwt.js'
 import { loadConfigFromDb, lastCheck, modelRow, publishSettings, type ModelRow } from '../models/model-settings.js'
 import { officialBase, parseChanges } from '../models/model-input.js'
-import { checkConnection, type Connection } from '../models/connection-check.js'
+import { checkConnection, probeDocuments, type Connection } from '../models/connection-check.js'
 import { createEmbedder } from '../models/embedder.js'
 import { createReranker } from '../models/reranker.js'
-import { desktopChatModels, resolveChatConfig } from '../models/chat-config.js'
+import { documentCapabilities } from '../models/document-capabilities.js'
+import { documentConnections, desktopChatModels, resolveChatConfig } from '../models/chat-config.js'
 import { arkAgentPlanBaseUrl, arkAgentPlanDefaultModel, isArkAgentPlanBaseUrl } from '../models/ark-agent-plan.js'
 import { createVlmClient } from '../kb/services/vlm.js'
 import { createOcrClient } from '../kb/services/ocr.js'
@@ -66,6 +67,7 @@ export function registerModelConfigRoutes(app: FastifyInstance): void {
       configured: chat.configured, chatProvider: chat.provider, chatModel: chat.model, chatBaseUrl: chat.baseUrl,
       hasCredential: !!chat.key, credentialError: chat.credentialError, source: chat.source, proxied: true,
       projectChatModels: cfg.projectChatModels,
+      documentModels: cfg.directDocumentVision ? documentConnections(db, cfg).map(item => documentCapabilities(db, cfg, item)) : undefined,
       embedModel: cfg.embedModel, embedDim: cfg.embedDim, embedUrl: row.embed_url, hasEmbedKey: !!row.embed_key_enc,
       rerankModel: cfg.rerankModel, rerankUrl: row.rerank_url, hasRerankKey: !!row.rerank_key_enc,
       rerankEnabled: cfg.rerankEnabled,
@@ -117,6 +119,19 @@ export function registerModelConfigRoutes(app: FastifyInstance): void {
       rerankModel: row.rerank_model, vlmModel: row.vlm_model
     })
     return reply.send(ok({ updated: true }))
+  })
+
+  app.post('/api/v1/admin/model-config/test-documents', admin, async (req, reply) => {
+    const parsed = z.object({model:z.string().min(1),revision:z.number().int().positive()}).strict().safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send(fail(4001, '验证参数错误'))
+    const { model, revision } = parsed.data
+    const { cfg } = app.deps
+    const current = () => app.deps.cfg.directDocumentVision && settings(db).revision === revision
+    const chat = documentConnections(db, cfg).find(item => item.model === model)
+    const result = chat?.configured && current() && await probeDocuments(db, cfg, chat, current)
+    if (!result) return reply.code(409).send(fail(4091, '当前连接未启用图文验证或配置已变化，请刷新'))
+    app.audit(req, 'config_change', 'connection_test', { target:'document', status:result.status, mainImages:result.mainImages })
+    return reply.send(ok(result))
   })
 
   app.post('/api/v1/admin/model-config/test', admin, async (req, reply) => {

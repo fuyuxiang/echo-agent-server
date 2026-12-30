@@ -168,3 +168,32 @@ it('restores encrypted history atomically and reloads vision, OCR, transcription
   await new Promise(resolve => setImmediate(resolve))
   expect(JSON.stringify(db.prepare('SELECT detail FROM audit_logs').all())).not.toContain('secret-')
 })
+
+it('verifies structured text, one and two synthetic images only on explicit opt-in, invalidating a rotated key', async () => {
+  const { probeAnswer } = await import('./documents/probe.js')
+  await boot()
+  await put({ ...chat, chatKey: 'secret-chat', projectChatModels: ['other'] })
+  const verify = async () => {
+    const revision = (await get()).revision
+    return app.inject({ method:'POST', url:base + '/test-documents', headers, payload:{ model:'chat-v1', revision } })
+  }
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => probeAnswer(JSON.parse(String(init.body))))
+  vi.stubGlobal('fetch', fetch)
+  expect((await verify()).statusCode).toBe(409)
+  Object.assign(app.deps.cfg, { documentPlanner:true, directDocumentVision:true })
+  const before = (await get()).documentModels
+  expect(before[0]).toMatchObject({host:'chat.example',model:'chat-v1',mainImages:0,status:'unknown'})
+  expect(fetch).not.toHaveBeenCalled()
+  const result = (await verify()).json().data
+  expect(result).toMatchObject({status:'verified',mainImages:2,scopedPdf:false})
+  expect(result.revision).not.toBe(before[0].revision)
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect((await get()).documentModels[1]).toMatchObject({ model:'other', mainImages:0 })
+  expect(JSON.stringify((await get()).documentModels)).not.toMatch(/secret|base64/)
+  await put({ ...chat, chatKey: 'replaced' })
+  expect((await get()).documentModels[0]).toMatchObject({status:'unknown',mainImages:0})
+  fetch.mockImplementation(async (_, init) => probeAnswer(JSON.parse(String(init.body)), true))
+  expect((await verify()).json().data).toMatchObject({status:'unsupported',mainImages:0})
+  fetch.mockImplementation(async () => new Response(null, {status:429}))
+  expect((await verify()).json().data).toMatchObject({status:'temporary',mainImages:0})
+})

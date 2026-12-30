@@ -206,6 +206,9 @@ export interface ConnectionCheck {
 }
 
 export interface ModelConfig {
+  revision?: number
+  documentModels?: { model: string; host?: string; checkedAt?: number; mainImages: number
+    status: 'unknown' | 'verified' | 'unsupported' | 'temporary' }[]
   configured: boolean
   chatProvider: string | null
   chatModel: string | null
