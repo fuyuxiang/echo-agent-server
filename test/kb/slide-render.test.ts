@@ -112,3 +112,14 @@ it('includes plain text slides when the user explicitly asks to review entire pa
     }
   } finally { render.mockRestore() }
 })
+
+it('routes the verified page to direct vision without invoking description or page cache', async () => {
+  const describe = vi.fn(async () => 'unexpected')
+  const capture = vi.fn(async () => true)
+  const pageRead = Object.assign(vi.fn(async () => 'unexpected'), { record: vi.fn() })
+  const result = await renderSlides(await deck(), 2, [2], { signal, check, describe, capture, pageRead, documentMode: true }, convert)
+  expect([...result]).toEqual([[2, '']])
+  expect(capture).toHaveBeenCalledWith(expect.any(Buffer), 'image/png', 2, 'pageImage')
+  expect(describe).not.toHaveBeenCalled()
+  expect(pageRead).not.toHaveBeenCalled()
+})

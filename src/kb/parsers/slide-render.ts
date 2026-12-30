@@ -166,9 +166,18 @@ export async function renderSlides(data: Buffer, count: number, selected: number
         failed(bytes?.length ? 'image_limit' : 'raster_failed', page)
         continue
       }
+      const png = Buffer.from(bytes)
+      if (await options.capture?.(png, 'image/png', page, 'pageImage')) {
+        check()
+        captions.set(page, '')
+        continue
+      }
+      check()
       let issue: SlideIssue = 'vision_empty'
       const read = async () => {
-        try { return await options.describe(Buffer.from(bytes), 'image/png') }
+        try {
+          return await (options.documentMode ? options.describe(png, 'image/png', page, 'pageImage') : options.describe(png, 'image/png'))
+        }
         catch (error) { issue = visionIssue(error); return '' }
       }
       const text = await (options.pageRead ? options.pageRead(page, 'slide', read) : read())
