@@ -299,6 +299,10 @@ function validateItems(s: ProjectServices, p: Project, tasks: Task[], sources: S
   }
 }
 
+export function requireTaskChatFiles(s: ProjectServices) {
+  if (!s.app.deps.cfg.projectTaskChatFiles) throw new ProjectError(409,'任务群附件已停用，请刷新项目后核对输入')
+}
+
 function createBatch(s: ProjectServices, p: Project, user: string, input: z.infer<typeof Batch>) {
   const { db, conversation } = s
   const { tasks, sources, mode, clientRequestId } = input
@@ -309,6 +313,7 @@ function createBatch(s: ProjectServices, p: Project, user: string, input: z.infe
   const ordered = [...sources].sort((a,b) => a.id.localeCompare(b.id))
   const withFiles = tasks.find(item => item.chatFileInputs)
   if (withFiles?.chatFileInputs) {
+    requireTaskChatFiles(s)
     if (mode !== 'single' || !sources[0] || withFiles.executor !== 'echo') throw new ProjectError(400,'请从一条消息创建单个 Echo 任务')
     const origin = conversation.assertMessage(p, sources[0].id)
     if (origin.authorKind !== 'human' || origin.authorId !== user || withFiles.assigneeId !== user) {

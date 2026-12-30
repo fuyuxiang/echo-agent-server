@@ -60,10 +60,11 @@ const DecisionInput = z.object({
  content: z.string().trim().min(1).max(8000), rationale: z.string().max(8000).default(''),
  sourceTaskId: z.string().nullable().default(null), sourceDocumentId: z.string().nullable().default(null), sourceMessageId: SourceMessageId, clientRequestId: z.string().uuid().optional()
 }).strict()
-const workflow = {assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,projectTaskChatFiles:true}
 
 export function registerProjectRoutes(app: FastifyInstance): void {
  const { db, cfg, storage } = app.deps
+ const workflow = () => ({assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,
+  ...(cfg.projectTaskChatFiles && {projectTaskChatFiles:true})})
  const conversation = new ProjectConversation(app)
  app.addHook('onReady',async()=>conversation.start())
  app.addHook('onClose',async()=>conversation.stop())
@@ -124,7 +125,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    return visibility.get(id)
   }
   return {
-   ...p,...workflow,
+   ...p,...workflow(),
    ...conversation.readState(p,userId),
    automaticMemories:conversation.automaticMemory.snapshot(p.id),
    runs:(db.prepare(`SELECT r.id,r.task_id AS taskId,r.actor_id AS actorId,r.session_id AS sessionId,r.status,r.model_id AS modelId,
@@ -171,7 +172,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)
- route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,projectChatFiles:true,
+ route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow(),projectConversation:true,projectChatFiles:true,
   ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:cfg.projectEchoDocuments,
    projectEchoVision:app.deps.vlmClient.configured?'vision':app.deps.ocrClient.configured?'ocr':'none'}),
   automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))

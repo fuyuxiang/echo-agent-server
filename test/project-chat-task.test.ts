@@ -214,3 +214,26 @@ it('links only review status and version to the original request, never draft na
   expect(JSON.stringify(replies)).not.toMatch(/draft.txt|PRIVATE_|REPORT_BODY/)
   expect((await snapshot()).assets).toEqual([])
 })
+
+it('independently disables new file tasks, grants, claims, downloads and starts while retaining task history',async()=>{
+  const {path,run,claim,download,file,taskId,ref} = await setup()
+  const other=await draft()
+  const post=(path:string,input:unknown)=>request('member','POST',path,input)
+  app.deps.cfg.projectTaskChatFiles=false
+  expect((await request('member','GET','/api/v1/projects/capabilities')).json().data.projectTaskChatFiles).toBeUndefined()
+  const previous=await snapshot()
+  expect(previous.projectTaskChatFiles).toBeUndefined()
+  expect(previous.tasks[0]).toMatchObject({id:taskId,chatFileInputs:[ref]})
+  expect((await post(base+'/assignments',other.body)).statusCode).toBe(409)
+  expect((await post(path+'/grant',{expectedRevision:1,deviceId:randomUUID(),clientRequestId:randomUUID(),chatFileInputs:[ref]})).statusCode).toBe(409)
+  expect((await post(path+'/claim',claim)).statusCode).toBe(409)
+  app.deps.cfg.projectTaskChatFiles=true
+  expect((await post(path+'/claim',claim)).statusCode).toBe(200)
+  app.deps.cfg.projectTaskChatFiles=false
+  expect((await post(file,download)).statusCode).toBe(409)
+  app.deps.cfg.projectTaskChatFiles=true
+  expect((await post(file,download)).statusCode).toBe(200)
+  app.deps.cfg.projectTaskChatFiles=false
+  expect((await post(base+'/runs',run)).statusCode).toBe(409)
+  expect((await snapshot()).runs).toHaveLength(0)
+})
