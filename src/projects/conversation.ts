@@ -7,7 +7,7 @@ import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import { callStructuredChat } from '../models/structured-chat.js'
 import { resolveChatConfig } from '../models/chat-config.js'
 import { cleanPages, recoverPages } from './conversation-page-store.js'
-import { analyzeFiles, bindRequest, type BoundRequest, type EchoRequest } from './conversation-analysis.js'
+import { analyzeFiles, bindRequest, transferPolicyCurrent, type BoundRequest, type EchoRequest } from './conversation-analysis.js'
 import { searchPolicy, searchPublic, validateSearch, type PublicResult } from './conversation-search.js'
 import { composeAnswer } from './conversation-answer.js'
 import { AutomaticProjectMemory } from './automatic-memory.js'
@@ -272,8 +272,9 @@ export class ProjectConversation {
       })
       const originGuards = origin ? JSON.parse(origin.guards) as string[] : []
       const guards = [...new Set([...originGuards, ...refs.flatMap(ref => ref.documents ?? [])])]
+      const documentAnalysis = input.echoRequest?.version === 2
       const message = this.insert(project.id, {
-        authorId: userId, authorName: member.name, authorKind: 'human', text: input.text,
+        documentAnalysis, authorId: userId, authorName: member.name, authorKind: 'human', text: input.text,
         request: { id: input.clientRequestId, hash }, reply: origin, mentions, attachments,
         references: refs.map(ref => ref.ref), guards
       })
@@ -303,15 +304,18 @@ export class ProjectConversation {
         if (input.echoRequest.publicSearch === 'policy') {
           validateSearch(this.app.deps.cfg, project.name, input.echoRequest.search)
         }
-        const request = bindRequest(this.db, input.echoRequest, message, origin,
-          readProjectSettings(this.db, project.id).revision, gatewaySettings(this.db).revision, member)
+        const policy = readProjectSettings(this.db, project.id)
+        const request = bindRequest(this.db, input.echoRequest, message, origin, policy.revision, gatewaySettings(this.db).revision, member)
+        if (!transferPolicyCurrent(this.app.deps, request, policy.modelId)) {
+          throw new ProjectChatFault(409, '文档接收服务、权限或验证结果已变化，请重新确认')
+        }
         if (!this.inputsEnabled(request)) throw new ProjectChatFault(409, '组织已停用文档分析，请取消选择后重新发送')
       }
       for (const target of experts) {
         if (mentions.includes(target.id)) this.enqueue(project.id, message, userId, target.id, target.revision, 'mention')
       }
       if (mentions.includes(ECHO)) this.enqueue(project.id, message, userId, ECHO, null, 'mention')
-      if (!input.reviewInput && experts.some(expert => expert.mode === 'proactive' && !mentions.includes(expert.id))) {
+      if (!documentAnalysis && !input.reviewInput && experts.some(expert => expert.mode === 'proactive' && !mentions.includes(expert.id))) {
         this.enqueue(project.id, message, userId, ROUTER, null, 'route')
       }
       return message
@@ -563,7 +567,7 @@ export class ProjectConversation {
   }
 
   private insert(projectId: string, input: {
-    id?: string; authorId: string; authorName: string; authorKind: AuthorKind; authorVersion?: number
+    id?: string; authorId: string; authorName: string; authorKind: AuthorKind; authorVersion?: number; documentAnalysis?: boolean
     text: string; request?: { id: string; hash: string | null }; reply?: MessageRow; mentions?: string[]
     attachments?: Attachment[]; references?: ProjectChatReference[]; guards?: string[]; messageRevisions?: Revision[]
   }): MessageRow {
@@ -576,7 +580,7 @@ export class ProjectConversation {
       JSON.stringify(input.references ?? []), JSON.stringify(input.guards ?? []), JSON.stringify(input.messageRevisions ?? []), Date.now())
     this.db.prepare('INSERT INTO project_chat_fts (rowid,search_text) VALUES (?,?)')
       .run(row.lastInsertRowid, indexableText(input.authorName + ' ' + input.text))
-    if (input.authorKind === 'human') this.automaticMemory.enqueue(projectId, id)
+    if (input.authorKind === 'human' && !input.documentAnalysis) this.automaticMemory.enqueue(projectId, id)
     return this.getMessage(projectId, id)!
   }
 
@@ -915,6 +919,7 @@ export class ProjectConversation {
     const current = () => {
       const live = this.live(job)
       return live && !signal.aborted && (!request.search || searchPolicy(deps.cfg)?.revision === request.search.revision)
+        && transferPolicyCurrent(deps, request, policy.modelId)
         && deps.cfg.projectEchoAnalysis && this.inputsEnabled(request) && this.modelPolicyCurrent(project.id, policy)
         && this.db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role=? AND joined_at=?')
           .get(project.id, job.triggeringUserId, request.role, request.joinedAt)
@@ -948,7 +953,7 @@ export class ProjectConversation {
         if (!file) throw new Error('附件已失效')
         return file
       }, AbortSignal.any([signal, AbortSignal.timeout(full ? 210_000 : 120_000)]), check,
-      { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full, ocrFallbackHost: request.ocrFallbackHost })
+      { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full, request, ocrFallbackHost: request.ocrFallbackHost })
       check()
       if (excluded) notices.push('本轮没有选中群附件，未读取文件内容。')
       if (!enabled) notices.push('项目对话模型未配置或已停用，本轮未分析附件。')

@@ -174,6 +174,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerExecution(services)
  route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow(),projectConversation:true,projectChatFiles:true,
   ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:cfg.projectEchoDocuments,
+   ...(app.deps.cfg.documentPlanner && app.deps.cfg.projectEchoDocuments && {documentPlanVersion:1}),
    projectEchoOcrFallback:fallbackOcrHost(app.deps),
    projectEchoVision:app.deps.vlmClient.configured?'vision':app.deps.ocrClient.configured?'ocr':'none'}),
   automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))

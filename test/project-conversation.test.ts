@@ -607,6 +607,60 @@ describe('opt-in Echo answers', () => {
   }
   beforeEach(() => { app.deps.cfg.projectEchoAnalysis = true })
 
+  it('accepts only separately authorized V2 inputs against the live policy and retains strict V1', async () => {
+    const path = conversation((await project()).id)
+    const capabilities = async () => (await request('owner','GET','/api/v1/projects/capabilities')).json().data
+    expect((await capabilities()).documentPlanVersion).toBeUndefined()
+    app.deps.cfg.documentPlanner = true
+    expect((await capabilities()).documentPlanVersion).toBe(1)
+    const settings = (await request('owner','GET',path + '/settings')).json().data
+    const grant = { index:0, recipient:'main', forms:['text'] }
+    const current = { ...draft().echoRequest, version:2, policyRevision:settings.revision,
+      capabilityRevision:settings.documentCapabilities.revision, documentMode:'text', allowedTransfers:[grant] }
+    const send = (change: object) => request('owner','POST',path,{...draft(),files:[image],echoRequest:{...current,...change}})
+    expect((await send({version:1})).statusCode).toBe(400)
+    expect((await send({policyRevision:99})).statusCode).toBe(409)
+    expect((await send({capabilityRevision:'0'.repeat(64)})).statusCode).toBe(409)
+    expect((await send({publicSearch:'policy'})).statusCode).toBe(400)
+    for (const allowedTransfers of [[],[grant,grant],[{...grant,index:1}],[{...grant,url:'https://external.test'}],
+      [{...grant,forms:['original']}],[{...grant,pages:[2,2]}],[{...grant,forms:['text','pageImage']}]]){
+      expect((await send({allowedTransfers})).statusCode).toBe(400)
+    }
+    const caption = vi.fn()
+    app.deps.vlmClient = {configured:true,model:'vision',host:'vision.example',caption}
+    const sent = (await send({})).json().data
+    expect((await answer(path,sent.id)).text).toContain('仅文字')
+    expect(caption).not.toHaveBeenCalled()
+    app.deps.cfg.documentPlanner = false
+    expect((await send({})).statusCode).toBe(409)
+  })
+
+  it('intersects V2 page grants with question scope before summaries and suppresses every local-only transfer', async () => {
+    app.deps.cfg.documentPlanner = true
+    const path = conversation((await project()).id)
+    const settings = (await request('owner','GET',path + '/settings')).json().data
+    const file = {name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      base64:await presentation().generateAsync({type:'base64'})}
+    const send = async (text: string, files = [file]) => {
+      const msg = draft(files.map((_,index) => ({source:'upload',index})))
+      const sent = await request('owner','POST',path,{...msg,text,files,echoRequest:{...msg.echoRequest,
+        version:2, policyRevision:settings.revision, capabilityRevision:settings.documentCapabilities.revision,
+        documentMode:'auto',allowedTransfers:files.map((_,index) => ({index,recipient:'main',forms:['text'],pages:[2]}))}})
+      expect(sent.statusCode).toBe(200)
+      return answer(path,sent.json().data.id)
+    }
+    await send('概括指定范围')
+    expect(callStructuredChat).toHaveBeenCalledTimes(1)
+    const requestText = vi.mocked(callStructuredChat).mock.calls[0][2].user
+    expect(requestText).toContain('正文1')
+    expect(requestText).not.toMatch(/首页|正文4|销量|PRIVATE/)
+    vi.mocked(callStructuredChat).mockClear()
+    await send('只给第 1 页')
+    await send('只在本机，不要上传')
+    await send('第 2 页', [file,file])
+    expect(callStructuredChat).not.toHaveBeenCalled()
+  })
+
   it('sends only explicit public keywords to the configured search host and checks policy changes', async () => {
     const path = conversation((await project('保密项目')).id)
     const config = app.deps.cfg

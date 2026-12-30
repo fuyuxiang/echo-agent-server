@@ -4,6 +4,7 @@ import { serviceHost } from '../kb/services/vlm.js'
 import { searchPolicy } from './conversation-search.js'
 import type { Config } from '../config.js'
 import type { DB } from '../db/index.js'
+import { documentCapabilities } from '../models/document-capabilities.js'
 import { organizationProjectModels, resolveChatConfig } from '../models/chat-config.js'
 
 type ProjectScope = { id: string; scopeId: string }
@@ -82,6 +83,8 @@ export function presentProjectSettings(deps: Deps, project: ProjectScope, canMan
   return {
     ...settings,
     publicSearch: searchPolicy(cfg),
+    documentCapabilities: cfg.projectEchoAnalysis && cfg.projectEchoDocuments && cfg.documentPlanner && chat.configured
+      ? documentCapabilities(db, cfg, chat) : undefined,
     inputServices: {
       chat: chat.configured ? serviceHost(chat.baseUrl) : undefined,
       analysis: cfg.projectEchoAnalysis, documents: cfg.projectEchoAnalysis && cfg.projectEchoDocuments,
