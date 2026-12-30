@@ -1,8 +1,8 @@
 # EchoPilot 项目群服务端升级说明
 
-适用于已运行的 `fuyuxiang/echo-agent-server`。本轮修复 PPTX 空目录误判，为 Docker 增加无网渲染容器，并在服务端和管理后台提供整页转图自检。原库已为 **36** 时没有新增迁移。无需更新桌面端、重建项目、重新导入知识库或更换密钥。
+适用于已运行的 `fuyuxiang/echo-agent-server`。本轮增加按问题选择阅读范围、已验证主模型直接看图、Word 隔离分页和独立自检。数据库已经是 **36** 时没有新迁移。先更新组织服务和渲染容器，再更新桌面。旧桌面继续按原协议分享和分析。
 
-**已部署上一版的同事**请完成第 1 节备份与版本核对，按第 2 节核实已有开关和视觉配置，按第 3 节选择原部署方式，最后执行第 4 节自检。只升级 PPTX 时保留任务附件、网络检索及其他无关配置。不要执行首次安装或密钥初始化脚本。
+部署人员按第 1 节核对备份与代码，第 2 节确定本批开关，第 3 节按现网方式切换，第 4 节核验和回报。无需重建项目、重新导入知识库、初始化服务或更换密钥。真实模型验证会产生调用和费用，必须由获准的管理员发起。
 
 ## 1　升级前检查
 
@@ -22,7 +22,7 @@ npm run backup:restore -- /backup/echo.zip /restore/new-empty --verify-only
 git remote get-url origin
 git status --short --branch
 git fetch origin main
-release=fbb9943bd93e9394942442a703b57330dcd32480
+release=7944610e4ec666162e28a30ed6b9eba6c0ea39da
 test "$(git branch --show-current)" = main &&
   test -z "$(git status --porcelain)" &&
   git merge-base --is-ancestor HEAD origin/main &&
@@ -32,25 +32,33 @@ test "$(git branch --show-current)" = main &&
 git rev-parse HEAD
 ```
 
-`fbb9943` 是含自检脚本的代码基线，允许其后的说明文档提交。请确认 HEAD 等于已核验的 origin/main。旧库启动时会自动补齐 034（群分析授权）、035（任务附件）和 036（页面处理与恢复）。此前为 033 的库应升级到 **36**。禁止重复手工执行 SQL。自动迁移前快照仅含数据库，完整备份仍需保留。
+`7944610` 是本轮服务代码基线，允许其后的说明文档提交。请确认 HEAD 等于已核验的 origin/main。旧库启动时会自动补齐 034（群分析授权）、035（任务附件）和 036（页面处理与恢复）。此前为 033 的库应升级到 **36**。禁止重复手工执行 SQL。自动迁移前快照仅含数据库，完整备份仍需保留。
 
 ---
 
 ## 2　配置功能和组织模型
 
-核对服务器原有的 **`.env`**，避免重复定义。下面列出项目群全量配置，默认均关闭。本次整页识别只要求前两项为 `true`，第三项维持现网值。Compose 的 `.env.production` 提供域名、端口等部署参数。
+核对现网 **`.env`**，同名键只保留一条。Compose 的 `.env.production` 提供域名、端口等部署参数。服务端用 `true` 和 `false`。桌面开关另行配置，不会随服务器下发。
+
+以下示例用于三个阶段均已获准的测试环境。新开关默认关闭。只升级兼容服务时保留原配置，新开关继续关闭。保留 `ECHO_PROJECT_TASK_CHAT_FILES` 和公开检索的原值，阅读文档无需开启这两项。
 
 ```dotenv
 ECHO_PROJECT_ANALYSIS=true
 ECHO_PROJECT_ANALYSIS_DOCUMENTS=true
-ECHO_PROJECT_TASK_CHAT_FILES=true
+ECHO_DOCUMENT_PLANNER=true
+ECHO_DIRECT_DOCUMENT_VISION=true
+ECHO_WORD_PAGE_RENDER=true
+ECHO_SCOPED_FILE_INPUT=false
 ```
 
-| 开关 | 功能与依赖 |
-| --- | --- |
-| `ECHO_PROJECT_ANALYSIS` | 群内问答及选中截图分析。需组织聊天模型，识图另需视觉或 OCR。 |
-| `ECHO_PROJECT_ANALYSIS_DOCUMENTS` | 解析选中的 PPTX、PDF 等文档。需同时打开第一项。 |
-| `ECHO_PROJECT_TASK_CHAT_FILES` | 允许单独授权设备领取任务附件。独立开关，仅需图文问答时可保留关闭。 |
+| 灰度次序 | 操作 | 验收 |
+| --- | --- | --- |
+| A | 打开两个群分析开关及 `ECHO_DOCUMENT_PLANNER`，暂时关闭后两批能力 | 新端发送 V2。检查正文、指定页和接收方。旧端继续 V1，影子比较使用已有结构，不额外转图或调用模型 |
+| B | 打开 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。管理员按连接验证 | 主模型确实看到了图片里的随机编号才允许直接看图。未验证时按所选接收方使用文字或已授权辅助识图 |
+| C | 重建含 Writer 的渲染容器并打开 `ECHO_WORD_PAGE_RENDER` | 单独检查 Word、PPTX 和正文解析。只有服务端配置了隔离转换套接字才支持 Word 分页 |
+| 文件输入试验 | 保持 `ECHO_SCOPED_FILE_INPUT=false` | 仅提供合成 PDF 的程序化对照试验，未放行真实连接和用户文件。不得向试验入口提交原件 |
+
+一次切换多项时，使用同一套新镜像并逐项验收。原生服务没有隔离转换套接字时保留 Word 关闭，不影响文字和安全嵌图。服务重启或连接改变后图文验证记录失效，按第 4 节重新检查。
 
 ### 组织管理后台
 
@@ -122,6 +130,19 @@ node --env-file=.env deploy/check-slide-render.mjs
 
 ## 4　验收与回退
 
+### 逐项检查
+
+第 3 节保留原有 PPTX 兼容自检。新部署还要运行下列命令。仅启用 A 或 B 批时将 `--word` 换为 `--documents`。原生服务使用 `node --env-file=.env deploy/check-slide-render.mjs --documents`。命令会读取本机健康状态，不读取用户附件，不访问模型。
+
+```bash
+"${dc[@]}" exec -T echo-server node --input-type=module - --docker --word < deploy/check-slide-render.mjs
+```
+
+- `--documents` 额外要求 `documentParse` 就绪。`--word` 同时要求 `wordRender` 就绪，最多轮询约 90 秒。Word 测试检查两页文字、分页和位图。后台「运行与备份」允许单独复检。若提示未启用，核对四个依赖开关及运行中的容器环境。
+- `word_mismatch` 表示本次输出与清理后的正文或分页不符。核实 Writer 版本、分页符、字体与文件复杂度。保护机制会拒绝该次页图。限定页码时禁止降级成全文。批注、修订、隐藏样式、页眉页脚或其他复杂结构可能阻止整页转换，需逐个查看回执。
+- 脚本沿用旧部署对视觉服务配置的要求。若只启用文字或只走主模型直传，`visionConfigured=false` 仍会使脚本失败。请如实报告该项，分别检查正文、渲染和主模型验证结果。禁止将“已配置”当作模型实测成功。
+- 获准后在「模型配置 → 主模型图文验证」核对保存的模型和接收主机，点击对应验证按钮。每条连接最多调用三次合成样本，成功证据保留 24 小时。检查实际项目使用的连接。后台默认连接状态不能证明其他连接也已验证。未知、失败或已过期时禁止直传，不应尝试任意其他模型。
+
 ### PPTX 升级必查
 
 第 3 节最后的 `deploy/check-slide-render.mjs` 读取本机正在运行的 API。首次查询可能是 `checking`，脚本会轮询约 45 秒。退出码 0 表示所有 `checks` 均为 true。退出码非 0 时先处理失败项，保留脱敏结果。还要通过原对外地址检查 `/api/v1/health`，确保代理指向同一版本。多个副本要逐个核对。
@@ -151,23 +172,26 @@ Compose 排查可在原 Bash 会话查看以下结果。只在本机检查日志
 ### 恢复流量前的检查
 
 - `GET /api/v1/health` 应返回 `ok=true`、`schemaVersion=36`、`models.productionReady=true`、`models.readinessReasons=[]`、`models.chat.configured=true`。使用视觉时检查 `models.vlm.configured`，只用 OCR 检查 `models.ocr.configured`。Compose 还需 `models.antivirus.available=true`。看不到旧用户、项目或原文件时立即停写并核对卷。
-- 用包含本轮改造的桌面构建登录组织，刷新项目能力。桌面仓库提交应包含 `eee3822a7` 和上游 `714507060`，仅凭 2.1.4 版本号无法判断。查看已认证的 `GET /api/v1/projects/capabilities` 响应中的 `data`。
+- 用包含本轮改造的桌面构建登录组织，刷新项目能力。本轮团队读取界面至少包含桌面提交 `3e18c5db4`，以本次完整发布的桌面版本为准，仅凭 2.1.4 版本号无法判断。查看已认证的 `GET /api/v1/projects/capabilities` 响应中的 `data`。
 
 | 字段 | 启用全套功能时的预期 |
 | --- | --- |
 | `projectEchoAnalysis`、`projectEchoDocuments` | 均为 true，`projectEchoRevision` 为正整数 |
-| `projectEchoVision` | vision 支持图片理解，ocr 仅识字，none 无法识图 |
-| `projectTaskChatFiles` | 为 true。仅有 `projectChatFiles` 代表可以分享文件 |
+| `documentPlanVersion` | 开启新阅读后为 1。项目群设置的 `documentCapabilities` 包含主模型、主机、能力修订和图数上限。授权消息版本为 2 |
+| `projectEchoVision` | 辅助路径。vision 可描述，ocr 仅识字，none 未配置。主模型直传另看 `documentCapabilities.mainImages` |
+| `projectTaskChatFiles` | 仅启用独立任务交办时应为 true。仅有 `projectChatFiles` 代表可以分享文件 |
 
 ### 在测试项目验收
 
-本次补丁优先执行第 2 项。使用已获授权的模拟材料，勾选附件和「逐项分析」，提问「@Echo 请按页说明标题、图形位置、图片中的数字和编号」。核对非空可见页均进入整页识别，图形位置与原件相符。普通提问会优先渲染含图或图表的页。首次部署全套功能时再检查其余项目。
+优先执行第 1、2 项。另用两页 Word 分别询问正文与第 2 页排版，确认仅文字时无识图调用，页码指定后不出现其他页专属内容。使用已获授权的模拟材料，勾选附件和「逐项分析」，提问「@Echo 请按页说明标题、图形位置、图片中的数字和编号」。核对非空可见页均进入整页识别，图形位置与原件相符。普通提问会优先渲染含图或图表的页。首次部署全套功能时再检查其余项目。
 
 1. 普通分享截图不触发分析。另发一张有唯一编号和图形的测试截图，提及 @Echo，明确勾选图片并询问编号和形状。核对答案与接收服务。模型配置变化返回 409 时刷新后重新确认。
 2. 发送含标题、图片、隐藏页和备注的 PPTX，选中并按页提问。核对文字、图片、可见页码和缺失提示。隐藏页及备注不应出现。每条消息新上传合计最多 5 MiB，每轮最多选 10 项，合计最多识别 12 张图片或渲染页。更多页面可指定范围补读。
 3. 换到另一个测试项目，确认无法引用前一项目的截图或记忆。单独授权本人上传的文件给本人负责的团队任务，核对设备和清单。撤回后新领取应失败。历史分享不自动授权，已交付内容无法远程收回。
 
 ### 回退及交接
+
+**能力回退** 先关出现问题的 `ECHO_WORD_PAGE_RENDER` 或 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。必要时再关 `ECHO_DOCUMENT_PLANNER`。客户端刷新并重新确认，旧授权无法表示新限制时停止该次分析。已共享的附件保留原可见范围。若合成文件试验发生远端删除未确认，保留调用记录，停止后续试验并核实远端清理，不能清空账本后重试。
 
 **仅回退本轮补丁**时，若原库和现库均为 36 且期间没有其他迁移，保持原项目名、数据卷和密钥。构建失败且尚未切换时保留原服务。需要撤销切换时，用第 3 节记录的旧镜像标签恢复原服务镜像和原 Compose 参数，恢复升级前的配置，按原方式仅重建 API 并核对健康状态、原项目及附件。确认不再使用新增渲染容器后才停止它。原生部署切回原发布目录和服务配置。不要关闭原已启用的项目功能。
 
