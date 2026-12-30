@@ -61,6 +61,15 @@ export const patchGroup = (id: string, body: unknown): Promise<any> => client.pa
 export const deleteGroup = (id: string): Promise<any> => client.delete(`/api/v1/admin/groups/${id}`);
 export const getConfigHistory = (): Promise<any[]> => client.get('/api/v1/admin/model-config/history');
 export const rollbackConfig = (id: string): Promise<any> => client.post(`/api/v1/admin/model-config/history/${id}/restore`);
+export interface SlideRenderHealth {
+    status: 'checking' | 'ready' | 'unavailable' | 'disabled';
+    code: string;
+    message: string;
+    checkedAt: number | null;
+}
+
+export const checkSlideRender = (): Promise<SlideRenderHealth> =>
+    client.post('/api/v1/admin/slide-render/check', {}, { timeout: 45000 });
 export const getSystem = (): Promise<any> => client.get('/api/v1/admin/system');
 export const backupSystem = (): Promise<Blob> => client.post('/api/v1/admin/system/backup', {}, { responseType: 'blob' });
 export function downloadBlob(blob: Blob, name: string): void { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }

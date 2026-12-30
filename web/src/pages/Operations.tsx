@@ -165,9 +165,58 @@ export function Skills() {
  <Modal title="技能文件预览" open={!!source} width={800} onCancel={() => setSource(null)} footer={null}><Space direction="vertical" style={{ width: '100%' }}><Select style={{ width: '100%' }} value={source?.path} loading={sourceBusy} onChange={path => void readSource(source.skillId, source.versionId, path)} options={(source?.files ?? []).map((p: string) => ({ value: p, label: p }))}/>{source?.truncated && <Alert type="info" message="大文件仅预览前 200 KB"/>}<pre className="echo-json">{source?.text ?? source?.reason ?? ''}</pre></Space></Modal>
  </Space>;
 }
+const slideTags = {
+    ready: <Tag color="success">可用</Tag>,
+    unavailable: <Tag color="warning">不可用</Tag>,
+    checking: <Tag color="processing">自检中</Tag>,
+    disabled: <Tag>未启用</Tag>,
+};
+
+function SlideRenderCheck({ health, reload, paused }: { health?: ops.SlideRenderHealth; reload: () => void; paused: boolean }) {
+    const [result, setResult] = useState(health);
+    const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        setResult(health);
+        setFailed(false);
+    }, [health]);
+    useEffect(() => {
+        if (paused || busy || result?.status !== 'checking') return;
+        const timer = window.setTimeout(reload, 3000);
+        return () => window.clearTimeout(timer);
+    }, [result, reload, paused, busy]);
+
+    async function check() {
+        setBusy(true);
+        setFailed(false);
+        try { setResult(await ops.checkSlideRender()); }
+        catch { setFailed(true); }
+        finally { setBusy(false); }
+    }
+
+    return <Card title="PPT 整页渲染" extra={result && <Button onClick={check} loading={busy}
+        disabled={result.status === 'checking' || result.status === 'disabled'}>立即自检</Button>}>
+        <Space direction="vertical" role="status">
+            {!result ? '服务端尚未提供整页渲染状态，请升级服务端。'
+                : busy ? '正在检查整页渲染能力…'
+                : failed ? '未获取到本次自检结果，请刷新或重试。'
+                : <Space wrap>
+                    {slideTags[result.status]}
+                    <span>{result.message}</span>
+                    {result.status === 'unavailable' && <Typography.Text code>{result.code}</Typography.Text>}
+                    {result.checkedAt != null && <span className="echo-muted">最近自检 {fmtTime(result.checkedAt)}</span>}
+                </Space>}
+            <span className="echo-help">自检使用内置 PPTX 样本检查整页转图，不调用视觉模型。</span>
+        </Space>
+    </Card>;
+}
+
 export function System() {
     const r = useRemote(ops.getSystem), [busy, setBusy] = useState(false);
-    return <Space direction="vertical" size={16} style={{ width: '100%' }}><RemoteError {...r}/><div className="echo-section-top"><span>运行状态与完整备份</span><Refresh {...r}/></div>{r.data && <><Row gutter={[16, 16]}><Col xs={24} xl={12}><Card title="运行能力"><Descriptions column={1} items={Object.entries(r.data.capabilities).map(([key, value]) => ({ key, label: key, children: <Tag color={value ? 'success' : 'warning'}>{value ? '已配置' : '未配置'}</Tag> }))}/></Card></Col><Col xs={24} xl={12}><Card title="数据状态"><Descriptions column={1} items={[{key:'backup-frequency',label:'数据库自动快照',children:r.data.backup?.intervalHours?`每 ${r.data.backup.intervalHours} 小时 · 保留 ${r.data.backup.retention} 份`:'未启用周期快照'},{key:'latest-backup',label:'最近数据库快照',children:r.data.backup?.latest?fmtTime(r.data.backup.latest.createdAt):'尚无快照记录'},{key:'latest-full',label:'最近完整备份生成',children:fmtTime(r.data.backup?.lastFullGeneratedAt)},{ key: 'schema', label: '数据库版本', children: r.data.schemaVersion }, { key: 'assets', label: '原始文件', children: `${r.data.assets} 个` }, { key: 'ledger', label: '调用账本', children: `${r.data.calls} 条` }, { key: 'unknown', label: '待核对调用', children: r.data.unsettled }]}/><Popconfirm title="生成完整备份？" description="备份包含数据库与原始资产，请安全保存；恢复时需要原服务器主密钥。" onConfirm={async () => { setBusy(true); try {
+    return <Space direction="vertical" size={16} style={{ width: '100%' }}><RemoteError {...r}/><div className="echo-section-top"><span>运行状态与完整备份</span><Refresh {...r}/></div>{r.data && <>
+    <SlideRenderCheck health={r.data.slideRender} reload={r.reload} paused={r.loading || !!r.error}/>
+    <Row gutter={[16, 16]}><Col xs={24} xl={12}><Card title="运行能力"><Descriptions column={1} items={Object.entries(r.data.capabilities).map(([key, value]) => ({ key, label: key, children: <Tag color={value ? 'success' : 'warning'}>{value ? '已配置' : '未配置'}</Tag> }))}/></Card></Col><Col xs={24} xl={12}><Card title="数据状态"><Descriptions column={1} items={[{key:'backup-frequency',label:'数据库自动快照',children:r.data.backup?.intervalHours?`每 ${r.data.backup.intervalHours} 小时 · 保留 ${r.data.backup.retention} 份`:'未启用周期快照'},{key:'latest-backup',label:'最近数据库快照',children:r.data.backup?.latest?fmtTime(r.data.backup.latest.createdAt):'尚无快照记录'},{key:'latest-full',label:'最近完整备份生成',children:fmtTime(r.data.backup?.lastFullGeneratedAt)},{ key: 'schema', label: '数据库版本', children: r.data.schemaVersion }, { key: 'assets', label: '原始文件', children: `${r.data.assets} 个` }, { key: 'ledger', label: '调用账本', children: `${r.data.calls} 条` }, { key: 'unknown', label: '待核对调用', children: r.data.unsettled }]}/><Popconfirm title="生成完整备份？" description="备份包含数据库与原始资产，请安全保存；恢复时需要原服务器主密钥。" onConfirm={async () => { setBusy(true); try {
         ops.downloadBlob(await ops.backupSystem(), `Echo-完整备份-${new Date().toISOString().slice(0, 10)}.zip`);
         message.success('完整备份已生成');void r.reload();
     }
