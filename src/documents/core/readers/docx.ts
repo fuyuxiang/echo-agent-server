@@ -1,5 +1,31 @@
 import { includes } from '../locations.js'
-import { children, elements, openOffice, type ReadOptions } from './office.js'
+import { attr, children, elements, openOffice, type ReadOptions } from './office.js'
+
+const hidden = ['vanish', 'webHidden', 'specVanish']
+
+// Resolve inherited styles before reading text or following image references.
+// A hidden default or unreadable style sheet leaves no safe visible baseline.
+function hiddenStyles(root: Element) {
+  const marked = (node: Element) => hidden.some(tag => elements(node, tag).length)
+  if (elements(root, 'docDefaults').some(marked)) throw new Error('无法验证正文可见性')
+  const styles = elements(root, 'style')
+  const blocked = new Set<string>()
+  const inherited = new Map<string, string[]>()
+  for (const node of styles) {
+    const id = attr(node, 'styleId')
+    if (marked(node)) blocked.add(id)
+    const base = elements(node, 'basedOn')[0]
+    if (!base) continue
+    const key = attr(base, 'val')
+    if (!inherited.has(key)) inherited.set(key, [])
+    inherited.get(key)!.push(id)
+  }
+  for (const id of blocked) for (const child of inherited.get(id) ?? []) blocked.add(child)
+  if (styles.some(s => blocked.has(attr(s, 'styleId')) && /^(1|true|on)$/i.test(attr(s,'default')))) {
+    throw new Error('无法验证正文可见性')
+  }
+  return blocked
+}
 
 /** 群内只读正文，按原段落、表格和图片位置引用。 */
 export async function readWordBody(data: Buffer, options: ReadOptions) {
@@ -8,7 +34,7 @@ export async function readWordBody(data: Buffer, options: ReadOptions) {
   const body = document && elements(document, 'body')[0]
   if (!body) throw new Error('无法读取 Word 正文')
   const refs = await pack.relations('word/document.xml')
-  for (const tag of ['del', 'moveFrom', 'ins', 'moveTo', 'Fallback']) {
+  for (const tag of ['del', 'moveFrom', 'ins', 'moveTo', 'Fallback', 'txbxContent', 'object', 'pict']) {
     for (const node of elements(body, tag)) node.parentNode?.removeChild(node)
   }
   for (const property of elements(body, 'docPr')) {
@@ -17,9 +43,18 @@ export async function readWordBody(data: Buffer, options: ReadOptions) {
       drawing?.parentNode?.removeChild(drawing)
     }
   }
-  for (const node of elements(body, 'vanish')) {
-    const run = node.parentNode?.parentNode
-    run?.parentNode?.removeChild(run)
+  const excluded = hidden.flatMap(tag => elements(body, tag))
+  if (pack.names.includes('word/styles.xml')) {
+    const styles = await pack.xml('word/styles.xml')
+    if (!styles) throw new Error('无法验证正文可见性')
+    const blocked = hiddenStyles(styles)
+    for (const tag of ['rStyle','pStyle','tblStyle']) {
+      for (const node of elements(body, tag)) if (blocked.has(attr(node, 'val'))) excluded.push(node)
+    }
+  }
+  for (const node of excluded) {
+    const owner = node.parentNode?.parentNode
+    if (owner) while (owner.firstChild) owner.removeChild(owner.firstChild)
   }
   const lines: string[] = []
   const gaps = new Set<string>()
@@ -30,7 +65,9 @@ export async function readWordBody(data: Buffer, options: ReadOptions) {
     const label = isTable ? '表' + ++table : '段落' + ++paragraph
     const filter = options.selection
     if (filter?.block && (isTable !== (filter.block === 'table') || !includes(filter.rows, isTable ? table : paragraph))) continue
-    const content = (node: Element) => elements(node, 't').map(t => t.textContent).join('').trim()
+    const content = (node: Element) => elements(node, 't')
+      .filter(t => t.namespaceURI ? t.namespaceURI === body.namespaceURI : t.prefix === body.prefix)
+      .map(t => t.textContent).join('').trim()
     const text = isTable ? elements(block, 'tr').map((row, i) =>
       '行' + (i + 1) + ' ' + elements(row, 'tc').map(content).join(' | ')
     ).join('\n') : content(block)
