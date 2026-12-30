@@ -196,3 +196,21 @@ it('stops a queued task before any image transfer after a capability change', as
   expect(inputs).toHaveLength(0)
   expect(caption).not.toHaveBeenCalled()
 })
+
+it('enforces text-only transfers independently of the selected layout mode',async()=>{
+  const {deck} = await fixtures()
+  const settings = (await app.inject({url:path+'/settings',headers})).json().data
+  const sent = await app.inject({method:'POST',url:path,headers,payload:{
+    clientRequestId:randomUUID(),text:'@echo 全文布局',mentionIds:['echo'],
+    files:[{name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',base64:deck.toString('base64')}],
+    echoRequest:{version:2,gatewayRevision:1,intent:'auto',coverage:'question',publicSearch:'off',documentMode:'layout',
+      policyRevision:settings.revision,capabilityRevision:settings.documentCapabilities.revision,
+      inputs:[{source:'upload',index:0}],allowedTransfers:[{index:0,recipient:'main',forms:['text']}]}
+  }})
+  const reply = await answer(sent.json().data.id)
+  expect(reply.text).toContain('未请求图像识别')
+  expect(reply.text).not.toMatch(/无法验证演示文稿结构|转换容器|已看图/)
+  expect(caption).not.toHaveBeenCalled()
+  expect(inputs).toHaveLength(1)
+  expect(typeof inputs[0].content).toBe('string')
+})

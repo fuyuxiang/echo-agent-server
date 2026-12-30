@@ -12,6 +12,7 @@ import type { VisualOptions } from '../kb/parsers/office.js'
 type Options = VisualOptions & Reading & {
   describeSlide?: VisualOptions['describe']
   plan?: ReadingPlan
+  pageImages?: boolean
   shadow?: (summary: { prior: number; proposed: number; changed: boolean }) => void
 }
 type Report = { parts: { text: string; page?: number }[]; notices: string[] }
@@ -33,7 +34,7 @@ async function slides(data: Buffer, options: Options): Promise<Report> {
   const selected = options.plan ? proposed : prior
   const failures = new Map<SlideIssue, number[]>()
   const attempted = selected.slice(0, Math.min(12, options.maxImages ?? 12))
-  const rendered = structure.skipped ? new Map<number, string>()
+  const rendered = structure.skipped || options.pageImages === false || !attempted.length ? new Map<number, string>()
     : await renderSlides(data, structure.pages.length, attempted, {
       ...options, describe: options.describeSlide ?? options.describe,
       onSlideFailure(code, page) {
@@ -89,20 +90,23 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
     case '.ppt': return unread('请先将旧版演示文稿转换为 PPTX。')
     case '.pptx': return slides(data, options)
     case '.docx': {
-      if (options.targetPages || options.plan?.visual === 'page') {
+      const pages = options.plan?.visual !== 'none' && options.pageImages !== false
+      if (!pages && options.targetPages) return unread('本轮仅授权文字或内嵌图，未请求分页，未扩读全文。')
+      if (pages && (options.targetPages || options.plan?.visual === 'page')) {
         const { renderWordPages } = await import('../documents/word-render.js')
         options.check()
         return renderWordPages(data, options)
       }
       const result = await readWordBody(data, options)
       if (options.plan?.visual === 'none') result.notices.push('本轮未请求图像识别。')
+      if (options.plan?.visual === 'page') result.notices.push('未授权整页图像，未核对打印版式。')
       return result
     }
     case '.xlsx': return readWorkbook(data, options.check, options.question, options.selection)
     case '.pdf': {
       const { readPdfPages } = await import('../kb/parsers/pdf.js')
       options.check()
-      return readPdfPages(data, options)
+      return readPdfPages(data, options.pageImages === false ? {...options,maxImages:0} : options)
     }
     case '.csv':
     case '.txt':
