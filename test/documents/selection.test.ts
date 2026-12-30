@@ -18,6 +18,15 @@ it('never expands an explicit or granted page and never calls vision in text-onl
   expect((await run('x.docx', word, '不要外发', {describe})).parts).toEqual([])
   expect(describe).not.toHaveBeenCalled()
 })
+it('selects Word pagination only on page questions and preserves scope on failure', async () => {
+  const { word } = await sample
+  const result = await run('x.docx', word, '只看第2页', {wordPageRender:false})
+  expect(result.notices.join('')).toContain('未开启 Word 分页')
+  expect(result.parts).toEqual([])
+  const body = await run('x.docx', word, '提取正文', {wordPageRender:true})
+  expect(body.parts[0].text).toContain('正文')
+})
+
 it('compares metadata for legacy authorization without extra image calls', async () => {
   const { deck } = await sample
   const shadow = vi.fn()

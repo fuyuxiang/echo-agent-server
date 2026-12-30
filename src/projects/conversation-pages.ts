@@ -88,9 +88,12 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
     case '.ppt': return unread('请先将旧版演示文稿转换为 PPTX。')
     case '.pptx': return slides(data, options)
     case '.docx': {
-      if (options.targetPages) return unread('Word 分页不可用，未扩大到全文。')
+      if (options.targetPages || options.plan?.visual === 'page') {
+        const { renderWordPages } = await import('../documents/word-render.js')
+        options.check()
+        return renderWordPages(data, options)
+      }
       const result = await readWordBody(data, options)
-      if (options.plan?.visual === 'page') result.notices.push('Word 分页不可用，未核对整页版式。')
       if (options.plan?.visual === 'none') result.notices.push('本轮未请求图像识别。')
       return result
     }
