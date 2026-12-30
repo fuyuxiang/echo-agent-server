@@ -1,5 +1,6 @@
 import { callStructuredChat } from '../models/structured-chat.js'
 import { z } from 'zod'
+import { documentImage } from '../models/document-image.js'
 import { pickVisual, planReading } from '../documents/core/index.js'
 import { documentCapabilities } from '../models/document-capabilities.js'
 import { resolveChatConfig } from '../models/chat-config.js'
@@ -123,15 +124,28 @@ export interface Observation {
   page?: number
 }
 
+type ImageForm = 'embeddedImage' | 'pageImage'
+export type VisualEvidence = Omit<Observation,'text' | 'page'> & {
+  id: string; form: ImageForm; page: number; mime: string; bytes: Buffer
+}
+
 export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: BoundFile) =>
-  { name: string; mime: string; data: Buffer }, signal: AbortSignal, check: () => void, job?: AnalysisJob & { ocrFallbackHost?: string; request?: BoundRequest }) {
+  { name: string; mime: string; data: Buffer }, signal: AbortSignal, check: () => void, job?: AnalysisJob & {
+    ocrFallbackHost?: string; request?: BoundRequest
+    shadow?: (summary: { prior: number; proposed: number; changed: boolean }) => void
+  }) {
   const observations: Observation[] = []
   const notices: string[] = []
   let images = 0
   let remaining = 24_000
   const vision = deps.vlmClient, ocr = deps.ocrClient
   const request = job?.request?.version === 2 ? job.request : undefined
-  type ImageForm = 'embeddedImage' | 'pageImage'
+  const visuals: VisualEvidence[] = []
+  if (request && deps.db.prepare(`SELECT 1 FROM model_calls WHERE task_id=? AND source='project_conversation'
+    AND json_extract(units_json,'$.inputImages')>0 LIMIT 1`).get(job!.jobId)) {
+    notices.push('上次图文请求已提交，未能核对回执，未重复发送。')
+    return {observations, visuals, notices}
+  }
   const recognizeImage = async (data: Buffer, mime: string, useVision: boolean, useOcr: boolean) => {
     check()
     signal.throwIfAborted()
@@ -140,7 +154,9 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
     if (!vision.configured && !ocr.configured) throw new Error('识图服务未配置')
     // Standalone OCR and caption endpoints accept multipart uploads as-is.
     // Strip extra frames before either of them can receive the GIF.
-    const image = mime === 'image/gif' ? await imageForChat(data, mime, signal) : { bytes: data, mime }
+    const image = request ? await documentImage(data, mime) :
+      mime === 'image/gif' ? await imageForChat(data, mime, signal) : { bytes: data, mime }
+    if (!image) throw new Error('图片尺寸或格式超限')
     check()
     signal.throwIfAborted()
     const read = async (result: Promise<string>) => {
@@ -188,10 +204,33 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
     const recipient = (page?: number, form?: ImageForm) => pickVisual({need:plan?.visual ?? 'image',
       main:!!plan && allowed('main',form,page), vision:vision.configured && allowed('vision',form,page),
       ocr:ocr.configured && allowed('ocr',form,page)})
+    const initialImages = images
+    const maxImages = plan ? Math.ceil((12-images)/(files.length-i)) : undefined
+    const capture = async (data: Buffer, mime: string, page: number, form: ImageForm) => {
+      check()
+      signal.throwIfAborted()
+      if (recipient(page,form) !== 'main') return false
+      if (maxImages === undefined || images - initialImages >= maxImages) {
+        notices.push(title + ' 第 ' + page + ' 页未请求，已达到本轮图片上限。')
+        return false
+      }
+      const image = await documentImage(data,mime)
+      check()
+      signal.throwIfAborted()
+      if (!image) {
+        notices.push(title + ' 图片尺寸或格式超限，未发送。')
+        return false
+      }
+      images++
+      visuals.push({id:'img-' + (visuals.length+1),messageId:input.messageId,fileId:input.fileId,title,page,form,...image})
+      if (mime === 'image/gif') notices.push(title + ' 只分析首帧。')
+      return true
+    }
     const describe = async (bytes: Buffer, mime: string, page?: number, form?: ImageForm) => {
       if (!request) return recognizeImage(bytes, mime, vision.configured, ocr.configured)
       const route = recipient(page,form)
       if (route !== 'vision' && route !== 'ocr') return ''
+      if (maxImages !== undefined && images - initialImages >= maxImages) throw new Error('本轮图片数量已达上限')
       const text = await recognizeImage(bytes, mime, route === 'vision', allowed('ocr',form,page) && ocr.configured)
       const label = route === 'ocr' ? 'OCR 仅识别文字，未核对版式' : '独立识图'
       notices.push(title + (page ? ' 第 ' + page + ' 页' : '') + ' · ' + label + '。')
@@ -200,6 +239,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
     let parts: {text:string; page?:number}[]
     try {
       if (file.mime.startsWith('image/')) {
+        if (plan && await capture(file.data, file.mime, 1, 'embeddedImage')) continue
         if (plan && !['vision','ocr'].includes(recipient(1,'embeddedImage'))) {
           notices.push(title + (plan.visual === 'none' ? ' 仅文字模式，未请求识图。' : ' 未授权当前图片的识图服务，未请求。'))
           continue
@@ -215,8 +255,9 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
       } else {
         const { analyzeDocument } = await import('./conversation-pages.js')
         check()
-        const before = images
         const result = await analyzeDocument(file, {
+          shadow:deps.cfg.documentPlanner && !request ? job?.shadow : undefined,
+          capture:plan ? capture : undefined, maxImages,
           documentMode:request?.documentMode, targetPages, wordPageRender:!!request && deps.cfg.wordPageRender,
           signal, describe, check, pageRead, full: job?.full, question: job?.question,
           budget: Math.floor(remaining / (files.length - i)),
@@ -240,7 +281,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
             return saved ? JSON.parse(saved) as string[] : []
           }
         })
-        if (!request && images > before && !vision.configured && ocr.configured) {
+        if (!request && images > initialImages && !vision.configured && ocr.configured) {
           notices.push(title + ' 中的图片仅识别文字，未核对布局和图形。')
         }
         parts = result.parts.filter(part => inRange(part.page))
@@ -255,7 +296,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
       continue
     }
     check()
-    if (!parts.some(part => part.text.trim())) notices.push(title + ' 未取得可读内容。')
+    if (!parts.some(part => part.text.trim()) && !visuals.some(v => v.fileId === input.fileId)) notices.push(title + ' 未取得可读内容。')
     for (const part of parts) {
       const text = part.text.trim()
       if (!text) continue
@@ -269,5 +310,5 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
       }
     }
   }
-  return { observations, notices }
+  return { observations, visuals, notices }
 }

@@ -1,4 +1,5 @@
-import { meteredFetch, QuotaError, settings, usageContext } from '../gateway/usage.js'
+import { documentCapabilities } from './document-capabilities.js'
+import { DOCUMENT_REQUEST_LIMIT, documentImageUsage, meteredFetch, QuotaError, settings, usageContext } from '../gateway/usage.js'
 import { z } from 'zod'
 import type { Config } from '../config.js'
 import type { DB } from '../db/index.js'
@@ -11,7 +12,9 @@ export interface StructuredChatRequest<T> {
   signal?: AbortSignal
   timeoutMs?: number
   projectModelId?: string | null
-  onFailure?: (reason: 'quota' | 'timeout') => void
+  documentRevision?: string
+  images?: { label:string; bytes:Buffer; mime:string }[]
+  onFailure?: (reason: 'quota' | 'timeout' | 'size') => void
 }
 
 /**
@@ -31,6 +34,11 @@ export async function callStructuredChat<T>(
   const chat = resolveChatConfig(db, cfg, request.projectModelId)
   if (!chat.configured || !chat.key || !chat.model) return null
 
+  const images = request.images ?? []
+  if (images.length || request.documentRevision) {
+    const caps = documentCapabilities(db, cfg, chat)
+    if (caps.revision !== request.documentRevision || images.length > caps.mainImages) return null
+  }
   const ctrl = new AbortController()
   const abortFromCaller = (): void => ctrl.abort()
   if (request.signal?.aborted) ctrl.abort()
@@ -38,24 +46,28 @@ export async function callStructuredChat<T>(
   const timer = setTimeout(() => ctrl.abort(), request.timeoutMs ?? cfg.agenticReasoningTimeoutMs)
 
   try {
+    const maxTokens = settings(db).max_output_tokens
+    const urls = images.map(image => 'data:' + image.mime + ';base64,' + image.bytes.toString('base64'))
+    const userContent = images.length ? [{ type:'text', text:request.user }, ...images.flatMap(({label}, i) => [
+      { type:'text', text:label }, { type:'image_url', image_url:{ url:urls[i] } }
+    ])] : request.user
+    const body = JSON.stringify({
+      model:chat.model, temperature:0, max_tokens:maxTokens, stream:false,
+      messages:[{role:'system',content:request.system},{role:'user',content:userContent}]
+    })
+    if (request.documentRevision && Buffer.byteLength(body) > DOCUMENT_REQUEST_LIMIT) {
+      request.onFailure?.('size')
+      return null
+    }
     const response = await meteredFetch(`${chat.baseUrl}/chat/completions`, {
-      method: 'POST',
+      method: 'POST', redirect:'error',
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${chat.key}`
       },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        model: chat.model,
-        temperature: 0,
-        max_tokens:settings(db).max_output_tokens,
-        stream: false,
-        messages: [
-          { role: 'system', content: request.system },
-          { role: 'user', content: request.user }
-        ]
-      })
-    }, {source:usageContext.getStore()?.source === 'project_conversation' ? 'project_conversation' : 'knowledge_reasoning',model:chat.model})
+      signal: ctrl.signal, body
+    }, {source:usageContext.getStore()?.source === 'project_conversation' ? 'project_conversation' : 'knowledge_reasoning',
+      model:chat.model, ...(images.length && documentImageUsage(body, urls, maxTokens))})
     if (!response.ok) {
       if (response.status === 429) request.onFailure?.('quota')
       await response.body?.cancel()

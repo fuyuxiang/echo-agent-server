@@ -947,13 +947,14 @@ export class ProjectConversation {
       }
       const question = source.text.replace(/^@echo[，,：: ]*/i, '').trim().slice(0, 4000)
       const full = request.coverage === 'full' || /逐页|全文|全部页面/.test(question)
-      const { observations, notices } = await analyzeFiles(deps, enabled ? request.inputs : [], input => {
+      const { observations, notices, visuals } = await analyzeFiles(deps, enabled ? request.inputs : [], input => {
         const file = this.db.prepare('SELECT name,mime,data FROM project_chat_files WHERE id=? AND message_id=?')
           .get(input.fileId, input.messageId) as { name: string; mime: string; data: Buffer } | undefined
         if (!file) throw new Error('附件已失效')
         return file
       }, AbortSignal.any([signal, AbortSignal.timeout(full ? 210_000 : 120_000)]), check,
       { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full, request, ocrFallbackHost: request.ocrFallbackHost,
+        shadow: summary => this.app.log.info(summary, 'Project document page selection comparison'),
         grantRevision: request.version === 2 ? createHash('sha256').update(JSON.stringify([
           project.id, job.triggeringUserId, source.revision, request
         ])).digest('hex') : undefined })
@@ -961,7 +962,7 @@ export class ProjectConversation {
       if (excluded) notices.push('本轮没有选中群附件，未读取文件内容。')
       if (!enabled) notices.push('项目对话模型未配置或已停用，本轮未分析附件。')
       const asksAboutFile = !question || /截图|图[片中里]|附件|文件|文稿|文档|PPT|PDF/i.test(question)
-      const missing = !observations.length && (request.inputs.length > 0 || (excluded && asksAboutFile))
+      const missing = !observations.length && !visuals.length && (request.inputs.length > 0 || (excluded && asksAboutFile))
       let web: PublicResult[] | undefined
       if (request.search && enabled && !missing) {
         validateSearch(deps.cfg, project.name, request.search)
@@ -975,10 +976,11 @@ export class ProjectConversation {
         }
         check()
       } else if (request.search) notices.push('本轮未执行公开搜索。')
-      const result = !enabled || missing || (web?.length === 0 && !observations.length) ? { text: notices.join('\n'), references: [] } : await composeAnswer(deps, {
+      const result = !enabled || missing || (web?.length === 0 && !observations.length && !visuals.length) ? { text: notices.join('\n'), references: [] } : await composeAnswer(deps, {
         question: question || '请说明本轮提供的附件内容、关键信息与未读部分。',
         full,
         linked: source.attachments !== '[]' || source.references !== '[]' || Boolean(parent?.text.trim() && !request.inputs.length),
+        visuals, documentRevision: request.version === 2 ? request.capabilityRevision : undefined,
         observations, notices, web, modelId: policy.modelId, signal, check,
         facts: async () => {
           context = await this.context(project, source, this.clearance(project.id), job.triggeringUserId)

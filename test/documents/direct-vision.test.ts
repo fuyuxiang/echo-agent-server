@@ -1,0 +1,198 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { FastifyInstance } from 'fastify'
+import { createCanvas } from '@napi-rs/canvas'
+import { buildApp } from '../../src/app.js'
+import { testConfig } from '../../src/config.js'
+import { openDb, type DB } from '../../src/db/index.js'
+import { createUser } from '../../src/dao/users.js'
+import { ensureOrgScope } from '../../src/server.js'
+import { resolveChatConfig } from '../../src/models/chat-config.js'
+import { recordProbe } from '../../src/models/document-capabilities.js'
+import { fixtures } from './fixtures.js'
+
+let app: FastifyInstance, db: DB, dir: string, path: string, headers: {authorization:string}
+const inputs: any[] = []
+const caption = vi.fn()
+const image = (name: string, color = 'blue') => {
+  const canvas = createCanvas(40,40)
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = color
+  ctx.fillRect(0,0,40,40)
+  return {name,mime:'image/png',base64:canvas.toBuffer('image/png').toString('base64')}
+}
+function mockAnswer(content: any, mode = 'general', forged = false) {
+  const observations = Array.isArray(content) ? content.filter((part:any,i:number) =>
+    i > 0 && part.type === 'text').map((part: any) => {
+      const {id,page} = JSON.parse(part.text)
+      return {id,page:forged ? 999 : page,text:'图中实际42'}
+    }) : undefined
+  const value = { mode, answer:forged ? '伪造结论' : '建议复核', factQuestion:'决定是什么？', observations }
+  return Response.json({choices:[{message:{content:JSON.stringify(value)}}], usage:{prompt_tokens:100,completion_tokens:30}})
+}
+function intercept(handle = (content: any) => mockAnswer(content)) {
+  vi.stubGlobal('fetch',vi.fn(async (url:string, init:RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    const content = body.messages.at(-1).content
+    inputs.push({url,body,content})
+    return handle(content)
+  }))
+}
+function verify(count: number) {
+  recordProbe(db,app.deps.cfg,resolveChatConfig(db,app.deps.cfg),'verified',count)
+}
+async function send(files = [image('截图.png')],text = '@echo 读图') {
+  const settings = (await app.inject({url:path+'/settings',headers})).json().data
+  const sent = await app.inject({method:'POST',url:path,headers,payload:{
+    clientRequestId:randomUUID(),text,mentionIds:['echo'],files,
+    echoRequest:{version:2,gatewayRevision:1,intent:'auto',coverage:'question',publicSearch:'off',documentMode:'auto',
+      policyRevision:settings.revision,capabilityRevision:settings.documentCapabilities.revision,
+      inputs:files.map((_,index)=>({source:'upload',index})),
+      allowedTransfers:files.flatMap((_,index)=>[
+        {index,recipient:'main',forms:['text','pageImage','embeddedImage']},
+        {index,recipient:'vision',forms:['pageImage','embeddedImage']}
+      ])}
+  }})
+  expect(sent.statusCode,sent.body).toBe(200)
+  return sent.json().data.id as string
+}
+const answer = (id:string) => vi.waitFor(async () => {
+  const messages = (await app.inject({url:path,headers})).json().data.messages
+  const reply = messages.find((m:any) => m.replyTo === id && m.author.kind === 'echo')
+  expect(reply).toBeDefined()
+  return reply
+}, {timeout:5000})
+
+beforeEach(async ()=>{
+  inputs.length = 0
+  caption.mockClear()
+  dir = mkdtempSync(join(tmpdir(),'echo-direct-test-'))
+  db = openDb({path:':memory:'})
+  ensureOrgScope(db)
+  const user = await createUser(db,{ username:'admin', password:'test-password',role:'admin' })
+  app = buildApp({db,cfg:testConfig({storageDir:dir,chatModel:'model',chatKey:'test-secret',chatBaseUrl:'https://upstream.example/v1',
+    projectEchoAnalysis:true, documentPlanner:true, directDocumentVision:true}), serveWeb:false})
+  await app.ready()
+  app.deps.vlmClient = {configured:true,model:'aux',host:'aux.example',caption}
+  headers = {authorization:'Bearer '+app.jwt.sign({sub:user.id,role:'admin',tv:1})}
+  const p = await app.inject({method:'POST',url:'/api/v1/projects',headers,payload:{name:'项目'}})
+  path = '/api/v1/projects/'+p.json().data.id+'/conversation'
+  verify(2)
+  intercept()
+})
+afterEach(async ()=>{
+  await app.close()
+  vi.unstubAllGlobals()
+  db.close()
+  rmSync(dir,{recursive:true,force:true})
+})
+
+it('sends image-only attachments once in selection order, keeping images out of mixed verification and storage',async()=>{
+  intercept(content => mockAnswer(content,Array.isArray(content) ? 'mixed' : 'general'))
+  const files = [image('图.png'),image('图.png','red')]
+  const reply = await answer(await send(files))
+  expect(inputs).toHaveLength(2)
+  expect(inputs[0].url).toBe('https://upstream.example/v1/chat/completions')
+  const parts = inputs[0].content
+  expect(parts.map((p:any) => p.type)).toEqual(['text','text','image_url','text','image_url'])
+  const tags = [parts[1],parts[3]].map(p => JSON.parse(p.text))
+  expect(tags[0].id).not.toBe(tags[1].id)
+  expect(tags[0]).toMatchObject({page:1,title:'附件 1 · 图.png'})
+  expect(tags[1]).toMatchObject({page:1,title:'附件 2 · 图.png'})
+  expect(parts[2].image_url.url).not.toBe(parts[4].image_url.url)
+  expect(JSON.stringify(inputs[0].body)).not.toContain(dir)
+  expect(inputs[1].content).toContain('图中实际42')
+  expect(JSON.stringify(inputs[1])).not.toMatch(/base64|image_url/)
+  expect(caption).not.toHaveBeenCalled()
+  expect(reply.text).toContain('主模型已看图')
+  expect(reply.references).toHaveLength(2)
+  const ledger = db.prepare("SELECT user_id,units_json FROM model_calls WHERE source='project_conversation'").all() as any[]
+  expect(ledger).toHaveLength(2)
+  expect(ledger[0].user_id).toBeTruthy()
+  expect(JSON.parse(ledger[0].units_json)).toMatchObject({inputImages:2})
+  expect(db.serialize().includes(Buffer.from('data:image/'))).toBe(false)
+})
+
+it('never accepts a fabricated page as image evidence', async()=>{
+  intercept(content => mockAnswer(content,'general',true))
+  const reply = await answer(await send())
+  expect(inputs).toHaveLength(1)
+  expect(reply.text).toContain('未取得有效')
+  expect(reply.text).not.toMatch(/已看图|伪造结论/)
+  expect(reply.references).toEqual([])
+})
+
+it('batches single-image observations and labels the absence of a joint view', async()=>{
+  verify(1)
+  const reply = await answer(await send([image('a.png'),image('b.png','red')]))
+  expect(inputs.map(({content})=>Array.isArray(content)?content.filter(p=>p.type==='image_url').length:0)).toEqual([1,1,0])
+  expect(reply.text).toContain('未同时对照')
+})
+
+it('captures only the specified image-only PPTX page with no other slide text', async()=>{
+  const {deck} = await fixtures()
+  const reply = await answer(await send([{name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    base64:deck.toString('base64')}], '@Echo 第3页的实际值'))
+  expect(inputs).toHaveLength(1)
+  expect(JSON.parse(inputs[0].content[1].text)).toMatchObject({page:3,form:'embeddedImage'})
+  expect(JSON.stringify(inputs)).not.toMatch(/PRIVATE|目标 50|正文4/)
+  expect(reply.text).toMatch(/主模型已看图.*第 3 页/)
+  expect(caption).not.toHaveBeenCalled()
+})
+
+it('won’t retry an interrupted direct upload on a recovered job',async()=>{
+  const id = await send()
+  const job = db.prepare("SELECT id FROM project_chat_jobs WHERE source_message_id=?").pluck().get(id)
+  db.prepare(`INSERT INTO model_calls(id,task_id,model,source,protocol,started_at,units_json)
+    VALUES('old',?,'model','project_conversation','chat',?,'{"inputImages":1}')`).run(job,Date.now())
+  const reply = await answer(id)
+  expect(reply.text).toContain('未重复发送')
+  expect(inputs).toHaveLength(0)
+})
+
+it('discards a delayed direct answer after withdrawal', async()=>{
+  let release!: () => void
+  const wait = new Promise<void>(done=>{release=done})
+  intercept(async content=>{await wait; return mockAnswer(content)})
+  const id = await send()
+  await vi.waitFor(()=>expect(inputs).toHaveLength(1),{timeout:4000})
+  const res = await app.inject({method:'DELETE',url:path+'/'+id+'?expectedRevision=1',headers})
+  release()
+  expect(res.statusCode).toBe(200)
+  await vi.waitFor(()=>expect(db.prepare("SELECT COUNT(*) FROM project_chat_jobs WHERE status='running'").pluck().get()).toBe(0))
+  expect(db.prepare("SELECT COUNT(*) FROM project_chat_messages WHERE author_kind='echo'").pluck().get()).toBe(0)
+})
+
+it('blocks oversized pixel dimensions before decoding or sending the image', async()=>{
+  const file = image('oversize.png')
+  const data = Buffer.from(file.base64,'base64')
+  data.writeUInt32BE(100000,16)
+  file.base64 = data.toString('base64')
+  const reply = await answer(await send([file]))
+  expect(reply.text).toContain('图片尺寸')
+  expect(inputs).toHaveLength(0)
+  expect(caption).not.toHaveBeenCalled()
+})
+
+it('pairs the scanned PDF page with its source label without sending original files',async()=>{
+  const { scan } = await fixtures()
+  const reply = await answer(await send([{name:'合同.pdf',mime:'application/pdf',base64:scan.toString('base64')}],
+    '@Echo 读第1页的编号和位置'))
+  expect(inputs).toHaveLength(1)
+  expect(JSON.parse(inputs[0].content[1].text)).toMatchObject({page:1,form:'pageImage'})
+  expect(inputs[0].content[2].image_url.url).toMatch(/^data:image\//)
+  expect(JSON.stringify(inputs)).not.toMatch(/application\/pdf|JVBERi0/)
+  expect(reply.text).toMatch(/主模型已看图.*第 1 页/)
+})
+
+it('stops a queued task before any image transfer after a capability change', async()=>{
+  const id = await send()
+  verify(1)
+  await vi.waitFor(()=>expect(db.prepare('SELECT status FROM project_chat_jobs WHERE source_message_id=?').pluck().get(id))
+    .toBe('cancelled'),{timeout:5000})
+  expect(inputs).toHaveLength(0)
+  expect(caption).not.toHaveBeenCalled()
+})
