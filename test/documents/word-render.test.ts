@@ -136,3 +136,30 @@ it('rejects a shifted explicit page break even if concatenated visible text is i
   expect(result.parts).toEqual([])
   expect(opts.describe).not.toHaveBeenCalled()
 })
+
+it('can locate page two using isolated text pagination without taking a screenshot or authorizing a visual request', async () => {
+  const worker = await import('../../src/kb/parsers/slide-socket.js')
+  const { PDFParse } = await import('pdf-parse')
+  const { analyzeDocument } = await import('../../src/projects/conversation-pages.js')
+  const convert = vi.spyOn(worker,'convertWithWorker').mockResolvedValue(pdf())
+  const raster = vi.spyOn(PDFParse.prototype,'getScreenshot')
+  vi.stubEnv('ECHO_SLIDE_RENDER_SOCKET','/isolated/mock.sock')
+  try {
+    const opts = options()
+    const capture = vi.fn(async () => true)
+    const output = await analyzeDocument({name:'x.docx',mime:'',data:await wordProbe()},
+      {...opts, documentMode:'text', pageImages:false, question:'只看第 2 页文字', capture})
+    expect(output.parts.map(p => p.page)).toEqual([2])
+    expect(output.parts[0].text).toContain('SECOND')
+    expect(JSON.stringify(output)).not.toContain('FIRST')
+    expect(convert).toHaveBeenCalledOnce()
+    expect(raster).not.toHaveBeenCalled()
+    expect(capture).not.toHaveBeenCalled()
+    expect(opts.describe).not.toHaveBeenCalled()
+    expect(output.notices.join('')).toContain('未请求图像')
+  } finally {
+    raster.mockRestore()
+    convert.mockRestore()
+    vi.unstubAllEnvs()
+  }
+})

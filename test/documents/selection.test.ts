@@ -97,12 +97,13 @@ it('reads only real title placeholders on restricted slides and rejects ambiguou
   expect((await run('x.txt',Buffer.from('PRIVATE\nok'), '只读最后两行')).parts).toEqual([])
 })
 
-it('does not render when a model has no authorized image form, even for explicit Word pages',async()=>{
+it('does not release images or document-wide text if the selected Word page cannot be established',async()=>{
   const {word,deck} = await sample
   const capture = vi.fn(async()=>true)
   const text = await run('x.docx',word,'只读第1页文字',{documentMode:'text',wordPageRender:true,capture})
   expect(text.parts).toEqual([])
-  expect(text.notices.join('')).toContain('未请求分页')
+  expect(text.notices.join('')).toContain('未请求图像')
+  expect(capture).not.toHaveBeenCalled()
   const embedded = await run('x.pptx',deck,'第3页',{pageImages:false,capture})
   expect(embedded.notices.join('')).not.toMatch(/无法验证演示文稿结构|转换容器|外部引用/)
   expect(capture).toHaveBeenCalledTimes(1)

@@ -92,11 +92,14 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
     case '.pptx': return slides(data, options)
     case '.docx': {
       const pages = options.plan?.visual !== 'none' && options.pageImages !== false
-      if (!pages && options.targetPages) return unread('本轮仅授权文字或内嵌图，未请求分页，未扩读全文。')
-      if (pages && (options.targetPages || options.plan?.visual === 'page')) {
+      if (options.targetPages || (pages && options.plan?.visual === 'page')) {
         const { renderWordPages } = await import('../documents/word-render.js')
         options.check()
-        return renderWordPages(data, options)
+        if (pages) return renderWordPages(data, options)
+        // Page boundaries need Writer but text-only grants never need a bitmap.
+        const report = await renderWordPages(data, {...options, documentMode:'text', maxImages:0, capture:undefined})
+        report.notices.push('本轮仅定位分页文字，未请求图像，未扩读全文。')
+        return report
       }
       const result = await readWordBody(data, options)
       if (options.plan?.visual === 'none') result.notices.push('本轮未请求图像识别。')
