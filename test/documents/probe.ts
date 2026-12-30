@@ -11,7 +11,7 @@ export async function probeAnswer(body: any, textOnly = false) {
       const ctx = createCanvas(image.width, image.height).getContext('2d')
       ctx.drawImage(image, 0, 0)
       const pixel = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data
-      const top = Math.min(...pixel(40, 40)) < 255
+      const top = Math.min(...pixel(40, 40)) < 100
       let text = top ? '上' : '下'
       for (let i = 0; i < 5; i++) {
         const [r, g, b] = pixel(40 + i * 64, top ? 40 : 120)

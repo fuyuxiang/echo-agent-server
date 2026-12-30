@@ -76,7 +76,7 @@ export async function checkConnection(db: DB, target: CheckTarget, connection: C
   return { target, success, httpStatus, latencyMs, message, revision, checkedAt, stale, draft }
 }
 
-async function probeSample() {
+export async function probeSample() {
   const { createCanvas } = await import('@napi-rs/canvas')
   const canvas = createCanvas(336, 160)
   const ctx = canvas.getContext('2d')
@@ -90,7 +90,7 @@ async function probeSample() {
     ctx.fillStyle = ['red', 'green', 'blue', 'black'][color]
     ctx.fillRect(16 + 64 * i, top ? 16 : 96, 48, 48)
   }
-  return { text, url: 'data:image/png;base64,' + canvas.toBuffer('image/png').toString('base64') }
+  return { text, url: 'data:image/png;base64,' + canvas.toBuffer('image/png').toString('base64'), jpeg: () => canvas.toBuffer('image/jpeg', 95) }
 }
 
 // Explicit administrator action only. Neither the image keys nor the expected
