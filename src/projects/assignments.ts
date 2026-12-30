@@ -14,6 +14,9 @@ const Actor = z.union([UUID, z.literal('')])
 const Source = z.object({ id: UUID, revision: z.number().int().positive() }).strict()
 const Document = z.object({ id: UUID, title: z.string().min(1).max(1000), version: z.number().int().positive() }).strict()
 const Inputs = z.array(Document).max(20)
+export const chatFileInputs = z.array(z.object({
+  messageId: UUID, revision: z.number().int().positive(), fileId: UUID
+}).strict()).min(1).max(10)
 const Sources = z.array(Source).max(20)
 const Plan = z.object({ sources: Sources.min(1) }).strict()
 const Common = {
@@ -34,6 +37,7 @@ const Item = z.object({
   sourceMessageIds: Common.sourceMessageIds.default([]), executor: Common.executor.default('human'),
   assigneeId: Actor.default(''), reviewerId: Actor.default(''), dueAt: z.union([DateOnly, z.literal('')]).default(''),
   dependencyIds: z.array(Key).max(20).default([]), inputResources: Inputs.default([]),
+  chatFileInputs: chatFileInputs.optional(),
   expertIds: z.array(UUID).max(8).default([]), collaboratorIds: z.array(UUID).max(50).default([]),
   acceptance: z.string().max(4000).default('')
 }).strict()
@@ -49,6 +53,7 @@ type Input = z.infer<typeof Document>
 type SourceRef = z.infer<typeof Source>
 type Task = z.infer<typeof Item>
 type AssignmentContext = {
+  chatFileInputs?: (z.infer<typeof chatFileInputs>[number] & {name:string; mime:string; size:number})[]
   assignmentId?: string; assignmentItemId?: string; creatorId?: string; reviewerId?: string
   assignmentSources?: SourceRef[]
   executor?: 'human' | 'echo'; dueAt?: string; expectedOutputs?: string; sourceMessageIds?: string[]
@@ -83,6 +88,9 @@ export function assignmentFields(db: DB, projectId: string, taskId: string): Ass
   const deps = db.prepare('SELECT predecessor_id AS id FROM project_task_dependencies WHERE task_id=? ORDER BY rowid')
     .all(taskId) as { id: string }[]
   const messages: string[] = JSON.parse(row.source_message_ids)
+  const files = db.prepare(`SELECT i.message_id AS messageId,i.revision,i.file_id AS fileId,f.name,f.mime,length(f.data) AS size
+    FROM project_task_chat_files i JOIN project_chat_files f ON f.id=i.file_id AND f.message_id=i.message_id
+    WHERE i.task_id=? AND i.revoked=0 ORDER BY i.position`).all(taskId) as NonNullable<AssignmentContext['chatFileInputs']>
   if (!messages.length && row.source_message_id) messages.push(row.source_message_id)
   return {
     assignmentId: row.assignment_id ?? undefined, assignmentItemId: row.item_id ?? undefined,
@@ -90,6 +98,7 @@ export function assignmentFields(db: DB, projectId: string, taskId: string): Ass
     reviewerId: row.reviewer_id ?? undefined, creatorId: row.created_by, dueAt: row.due_at ?? undefined,
     expectedOutputs: row.expected_outputs ?? undefined, executor: row.executor === 'human' || row.executor === 'echo' ? row.executor : undefined,
     dependencyIds: deps.map(d => d.id), sourceMessageIds: messages,
+    ...(files.length && {chatFileInputs:files}),
     inputResources: JSON.parse(row.input_resources), expertIds: JSON.parse(row.expert_ids),
     collaboratorIds: JSON.parse(row.collaborator_ids)
   }
@@ -121,6 +130,14 @@ export function taskDocumentGuards(db: DB, projectId: string, taskId: string) {
 // A secondary source must not bypass the project discussion's visibility checks.
 export function assignmentVisible(s: ProjectServices, p: Project, taskId: string) {
   try {
+    if (s.db.prepare(`SELECT 1 FROM project_task_chat_files i JOIN project_tasks t ON t.id=i.task_id
+      LEFT JOIN project_chat_messages m ON m.id=i.message_id AND m.project_id=t.project_id
+      LEFT JOIN project_chat_files f ON f.message_id=m.id AND f.id=i.file_id
+      LEFT JOIN project_members pm ON pm.project_id=t.project_id AND pm.user_id=t.created_by
+      LEFT JOIN users u ON u.id=pm.user_id
+      WHERE i.task_id=? AND t.project_id=? AND (i.revoked=1 OR f.id IS NULL OR m.withdrawn_at IS NOT NULL
+        OR m.revision<>i.revision OR m.author_id<>t.created_by OR t.assignee_id IS NOT t.created_by
+        OR u.id IS NULL OR u.status<>'active' OR pm.role NOT IN ('admin','collaborator')) LIMIT 1`).get(taskId,p.id)) return false
     const guards = taskDocumentGuards(s.db,p.id,taskId)
     return !guards.length || s.conversation.allowedDocuments(p,projectAudienceClearance(s.db,p.id),guards)
   } catch (error) {
@@ -282,10 +299,23 @@ function createBatch(s: ProjectServices, p: Project, user: string, input: z.infe
   }
   selected(s,p,user,sources)
   const ordered = [...sources].sort((a,b) => a.id.localeCompare(b.id))
+  const withFiles = tasks.find(item => item.chatFileInputs)
+  if (withFiles?.chatFileInputs) {
+    if (mode !== 'single' || !sources[0] || withFiles.executor !== 'echo') throw new ProjectError(400,'请从一条消息创建单个 Echo 任务')
+    const origin = conversation.assertMessage(p, sources[0].id)
+    if (origin.authorKind !== 'human' || origin.authorId !== user || withFiles.assigneeId !== user) {
+      throw new ProjectError(403,'仅可将本人发送的群附件用于本人负责的任务')
+    }
+    unique(withFiles.chatFileInputs.map(f => f.fileId))
+    const exists = db.prepare('SELECT 1 FROM project_chat_files WHERE message_id=? AND id=?')
+    if (withFiles.chatFileInputs.some(f => f.messageId !== origin.id || f.revision !== origin.revision || !exists.get(origin.id,f.fileId))) {
+      throw new ProjectError(409,'群附件来源或版本已变化，请重新选择')
+    }
+  }
   // A manual single task can be created more than once from the same message.
   // A confirmed plan is unique per source selection, including across teammates.
-  const origin = digest(mode === 'single' ? [mode,user,clientRequestId] : ordered)
   const payload = digest({ mode, sources:ordered, tasks })
+  const origin = digest(withFiles ? ['chat-files',user,payload] : mode === 'single' ? [mode,user,clientRequestId] : ordered)
   const existing = db.prepare(`SELECT id,request_hash AS hash FROM project_assignments
     WHERE project_id=? AND ((actor_id=? AND request_key=?) OR sources_hash=?)`)
     .all(p.id,user,clientRequestId,origin) as {id:string; hash:string}[]
@@ -314,6 +344,10 @@ function createBatch(s: ProjectServices, p: Project, user: string, input: z.infe
       now + index,now + index,item.sourceMessageIds.at(-1) ?? null)
     addContext.run(taskId,id,item.id,item.executor,item.reviewerId || null,item.dueAt || null,item.expectedOutputs,
       JSON.stringify(item.expertIds),JSON.stringify(item.collaboratorIds),JSON.stringify(item.sourceMessageIds),JSON.stringify(item.inputResources))
+    item.chatFileInputs?.forEach((file,position) => {
+      db.prepare('INSERT INTO project_task_chat_files(task_id,position,message_id,revision,file_id) VALUES(?,?,?,?,?)')
+        .run(taskId,position,file.messageId,file.revision,file.fileId)
+    })
   }
   // Insert the entire task set first to allow forward references with foreign keys enabled.
   for (const item of tasks) {

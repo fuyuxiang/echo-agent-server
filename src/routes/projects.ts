@@ -60,7 +60,7 @@ const DecisionInput = z.object({
  content: z.string().trim().min(1).max(8000), rationale: z.string().max(8000).default(''),
  sourceTaskId: z.string().nullable().default(null), sourceDocumentId: z.string().nullable().default(null), sourceMessageId: SourceMessageId, clientRequestId: z.string().uuid().optional()
 }).strict()
-const workflow = {assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true}
+const workflow = {assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,projectTaskChatFiles:true}
 
 export function registerProjectRoutes(app: FastifyInstance): void {
  const { db, cfg, storage } = app.deps
@@ -137,7 +137,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     FROM project_tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE project_id=? ORDER BY t.created_at,t.id LIMIT 500`).all(p.id) as ProjectTaskRow[]).filter(row=>visible(row.id)).map(row=>{
      const fields=assignmentFields(db,p.id,row.id)
      return {...row,...fields,...deliveryFields(db,p.id,row.id,userId),publishedDocument:publishedDelivery(db,p.id,row.id),
-       ...executionFields(services,p,row.id,userId,Boolean(fields.dependencyIds?.length||fields.inputResources?.length),verified)}
+       ...executionFields(services,p,row.id,userId,Boolean(fields.dependencyIds?.length||fields.inputResources?.length||fields.chatFileInputs?.length),verified)}
    }),
    decisions:(db.prepare(`SELECT id,content,rationale,status,source_task_id AS sourceTaskId,source_document_id AS sourceDocumentId,supersedes_id AS supersedesId,
     confirmed_by AS confirmedBy,revision,updated_at AS updatedAt,source_message_id AS sourceMessageId FROM project_decisions WHERE project_id=? ORDER BY created_at DESC,id LIMIT 500`).all(p.id) as ProjectDecisionRow[]).filter(row=>sourceVisible(row.sourceMessageId)

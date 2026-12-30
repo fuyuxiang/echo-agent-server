@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ProjectError, type Project, type ProjectServices } from './services.js'
-import { assignmentFields, assignmentVisible, assertAssignmentInputs } from './assignments.js'
+import { assignmentFields, assignmentVisible, assertAssignmentInputs, chatFileInputs } from './assignments.js'
 import { publishedDelivery, deliveryFields } from './deliveries.js'
 import { projectAudienceClearance } from './conversation-settings.js'
 
@@ -11,7 +11,15 @@ type S = ProjectServices
 const uuid = z.string().uuid()
 const revision = z.number().int().positive()
 export const claimSchema = z.object({ expectedRevision:revision, sessionId:uuid.optional(),
-  grantId:uuid.optional(), deviceId:uuid.optional() }).strict()
+  grantId:uuid.optional(), deviceId:uuid.optional(), chatFileInputs:chatFileInputs.optional() }).strict()
+
+function checkFileSelection(fields:ReturnType<typeof assignmentFields>, selected?:z.infer<typeof chatFileInputs>) {
+  const actual = fields.chatFileInputs
+  if (selected?.length !== actual?.length || selected?.some((file,i) => file.fileId !== actual?.[i]?.fileId
+    || file.messageId !== actual?.[i]?.messageId || file.revision !== actual?.[i]?.revision)) {
+    throw new ProjectError(409,'请在支持群附件的桌面端重新核对任务输入')
+  }
+}
 
 function current(s:S,p:Project,id:string):Task {
   const task=s.db.prepare('SELECT status,revision,assignee_id AS assigneeId FROM project_tasks WHERE project_id=? AND id=?')
@@ -81,15 +89,37 @@ export function executionFields(s:S,p:Project,id:string,actor:string,checkInputs
 
 export function registerExecution(s:S) {
   const {actor,project,route,pid,db}=s
+  route('POST','/api/v1/projects/:projectId/tasks/:taskId/chat-files/:fileId',req=>{
+    const {taskId,fileId}=z.object({taskId:uuid,fileId:uuid}).parse(req.params)
+    const input=z.object({sessionId:uuid,expectedRevision:revision,messageId:uuid,revision}).strict().parse(req.body)
+    return db.transaction(()=>{
+      const user=actor(req), p=project(pid(req),user,true)
+      const task=current(s,p,taskId), held=claim(s,p,taskId)
+      if(task.assigneeId!==user) throw new ProjectError(403,'只有当前负责人可准备任务群附件')
+      if(!held || held.actorId!==user || held.sessionId!==input.sessionId || held.runId || held.expiresAt<=Date.now()
+        || task.status!=='in_progress' || task.revision!==input.expectedRevision || held.revision!==task.revision) {
+        throw new ProjectError(409,'任务执行权或版本已变化，请重新接手')
+      }
+      assertTaskReady(s,p,taskId)
+      const receipt=db.prepare(`UPDATE project_task_chat_files SET downloaded_revision=? WHERE task_id=? AND file_id=?
+        AND message_id=? AND revision=? AND revoked=0 AND downloaded_revision IS NOT ?`)
+        .run(task.revision,taskId,fileId,input.messageId,input.revision,task.revision)
+      if(!receipt.changes) throw new ProjectError(409,'本轮群附件引用无效或已使用')
+      return s.conversation.readFile(p,fileId)
+    }).immediate()
+  })
   const path='/api/v1/projects/:projectId/tasks/:taskId/grant'
   route('POST',path,req=>{
     const user=actor(req), p=project(pid(req),user,true)
     const {taskId}=z.object({taskId:uuid}).parse(req.params)
-    const {deviceId,clientRequestId,expectedRevision}=z.object({deviceId:uuid,clientRequestId:uuid,expectedRevision:revision}).strict().parse(req.body)
+    const {deviceId,clientRequestId,expectedRevision,chatFileInputs:files}=z.object({
+      deviceId:uuid,clientRequestId:uuid,expectedRevision:revision,chatFileInputs:chatFileInputs.optional()
+    }).strict().parse(req.body)
     return db.transaction(()=>{
       const task=current(s,p,taskId)
       const fields=assignmentFields(db,p.id,taskId)
       if(task.assigneeId!==user || fields.executor!=='echo') throw new ProjectError(403,'仅负责人可授权 Echo 执行本人任务')
+      checkFileSelection(fields,files)
       if(task.status!=='pending'||task.revision!==expectedRevision) throw new ProjectError(409,'只可授权当前尚未启动的任务')
       assertFree(s,p,taskId)
       const prior=grant(s,p,taskId)
@@ -133,6 +163,9 @@ export function protectChange(s:S,p:Project,taskId:string,user:string,change:{st
   const stage=deliveryFields(s.db,p.id,taskId,user).deliveryStatus
   if(stage && stage!=='returned')throw new ProjectError(409,'已有交付版本，请从成果详情审核或发布')
   const fields=assignmentFields(s.db,p.id,taskId)
+  if(fields.chatFileInputs && change.assigneeId!==undefined && change.assigneeId!==task.assigneeId) {
+    throw new ProjectError(409,'含群附件的任务不能转交，请由原发送者另行共享项目资料')
+  }
   if(fields.assignmentId || stage){
     const pickingUp = !task.assigneeId && change.assigneeId===user &&
       Object.keys(change).every(field=>field==='assigneeId'||field==='expectedRevision')
@@ -152,6 +185,8 @@ export function reserveExecution(s:S,p:Project,id:string,user:string,input:z.inf
   const stage=deliveryFields(s.db,p.id,id,user).deliveryStatus
   if(stage && stage!=='returned')throw new ProjectError(409,'已有成果等待审核或发布')
   if(fields.assignmentId && task.assigneeId && task.assigneeId!==user) throw new ProjectError(403,'请先由负责人转交任务')
+  checkFileSelection(fields,input.chatFileInputs)
+  if(fields.chatFileInputs && !input.sessionId) throw new ProjectError(409,'请从绑定的执行会话接手群附件任务')
   const request=grant(s,p,id)
   if(input.grantId||input.deviceId||request){
     if(!input.sessionId || !request || request.actorId!==user || request.id!==input.grantId || input.deviceId!==request.deviceId ||
@@ -174,8 +209,13 @@ export function admitExecution(s:S,p:Project,user:string,input:{taskId:string;se
   const held=claim(s,p,id)
   if(held && (held.actorId!==user||held.revision!==task.revision||held.runId||held.sessionId!==sessionId||held.expiresAt<=Date.now()))
     throw new ProjectError(409,'本次执行权已失效或已被使用，请重新接手')
-  if(!held && !assignmentFields(s.db,p.id,id).assignmentId)return
-  if(!held && task.status!=='in_progress'){
+  const fields=assignmentFields(s.db,p.id,id)
+  if(held && fields.chatFileInputs && s.db.prepare(`SELECT 1 FROM project_task_chat_files
+    WHERE task_id=? AND downloaded_revision IS NOT ? LIMIT 1`).get(id,task.revision)) {
+    throw new ProjectError(409,'尚未取得本轮确认的全部群附件，未启动执行')
+  }
+  if(!held && !fields.assignmentId)return
+  if(!held && (task.status!=='in_progress'||fields.chatFileInputs)){
     // The previous owner's session may resume after a failure or an unsubmitted turn.
     // A new session still has to acquire the task explicitly.
     const previous=s.db.prepare(`SELECT session_id AS sessionId,actor_id AS actorId,task_revision AS revision
