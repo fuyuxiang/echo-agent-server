@@ -1,5 +1,5 @@
 import { chapterRange, includes, type Selection } from '../locations.js'
-import { tableSums, type TableRow } from './table-sums.js'
+import { tableSums, type TableRow, type Comparison } from './table-sums.js'
 
 export function readLines(text: string, scope?: Selection) {
   const lines = []
@@ -17,7 +17,7 @@ export function readLines(text: string, scope?: Selection) {
   return { parts: [{ text: lines.join('\n') }], notices: [] }
 }
 
-export async function readCsv(text: string, question = '', scope?: Selection) {
+export async function readCsv(text: string, question = '', scope?: Selection, comparison?: Comparison) {
   const { parseString } = await import('fast-csv')
   const column = (n: number): string => (n > 26 ? column(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + (n - 1) % 26)
   const rows: string[] = []
@@ -38,6 +38,6 @@ export async function readCsv(text: string, question = '', scope?: Selection) {
     ).join(' | '))
   }
   if (wide) notices.push('仅读取前 128 列。')
-  const totals = tableSums(table, question, notices.length === 1)
+  const totals = tableSums(table, question, notices.length === 1, comparison)
   return { parts: [{ text: [...totals, ...rows].join('\n') }], notices }
 }

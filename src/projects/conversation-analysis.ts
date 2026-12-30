@@ -2,6 +2,7 @@ import { callStructuredChat } from '../models/structured-chat.js'
 import { z } from 'zod'
 import { documentImage } from '../models/document-image.js'
 import { pickVisual, planReading } from '../documents/core/index.js'
+import { tableComparison, type Comparison } from '../documents/core/readers/table-sums.js'
 import { documentCapabilities } from '../models/document-capabilities.js'
 import { resolveChatConfig } from '../models/chat-config.js'
 import type { DB } from '../db/index.js'
@@ -180,6 +181,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
     }
   }
 
+  let firstTable: Comparison | undefined
   for (const [i, input] of files.entries()) {
     check()
     if (signal.aborted || remaining <= 0) {
@@ -260,7 +262,10 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
       } else {
         const { analyzeDocument } = await import('./conversation-pages.js')
         check()
+        const comparison = request && files.length === 2 && /\.(csv|xlsx)$/i.test(file.name) && (i === 0 || firstTable)
+          ? tableComparison(job?.question ?? '', firstTable?.totals) : undefined
         const result = await analyzeDocument(file, {
+          comparison,
           shadow:job?.shadow && deps.cfg.documentPlanner && !request ? job.shadow : undefined,
           capture:plan ? capture : undefined, maxImages,
           documentMode, targetPages, pageImages, wordPageRender:!!request && deps.cfg.wordPageRender,
@@ -290,6 +295,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
           notices.push(title + ' 中的图片仅识别文字，未核对布局和图形。')
         }
         parts = result.parts.filter(part => inRange(part.page))
+        if (i === 0 && parts.length) firstTable = comparison
         notices.push(...result.notices.map(note => title + ' · ' + note))
       }
     } catch (error) {

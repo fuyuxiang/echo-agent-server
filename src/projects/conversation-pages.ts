@@ -11,6 +11,7 @@ import type { VisualOptions } from '../kb/parsers/office.js'
 
 type Options = VisualOptions & Reading & {
   describeSlide?: VisualOptions['describe']
+  comparison?: import('../documents/core/readers/table-sums.js').Comparison
   plan?: ReadingPlan
   pageImages?: boolean
   shadow?: (summary: { prior: number; proposed: number; changed: boolean }) => void
@@ -102,7 +103,7 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
       if (options.plan?.visual === 'page') result.notices.push('未授权整页图像，未核对打印版式。')
       return result
     }
-    case '.xlsx': return readWorkbook(data, options.check, options.question, options.selection)
+    case '.xlsx': return readWorkbook(data, options.check, options.question, options.selection, options.comparison)
     case '.pdf': {
       const { readPdfPages } = await import('../kb/parsers/pdf.js')
       options.check()
@@ -114,7 +115,7 @@ async function parse(ext: string, data: Buffer, options: Options): Promise<Repor
       if (ext === '.csv' && data.length > 512 * 1024) return unread('CSV 超过 512 KiB，请拆分后再分析。')
       const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
       if (text.includes('\0')) return unread('无法读取，请提供 UTF-8 文本。')
-      return ext === '.csv' ? readCsv(text, options.question, options.selection) : readLines(text, options.selection)
+      return ext === '.csv' ? readCsv(text, options.question, options.selection, options.comparison) : readLines(text, options.selection)
     }
     default: return unread('暂不支持该文档格式。')
   }
