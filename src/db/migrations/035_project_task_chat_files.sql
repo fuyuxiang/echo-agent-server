@@ -12,6 +12,13 @@ CREATE TABLE project_task_chat_files (
  UNIQUE (task_id, position)
 );
 CREATE INDEX project_task_file_sources ON project_task_chat_files(message_id);
+-- Grant rows are deleted on cancellation or task changes. Keep their request
+-- IDs for the lifetime of a file task so retries cannot renew consent.
+CREATE TABLE project_task_chat_file_grants (
+ task_id TEXT NOT NULL REFERENCES project_tasks(id) ON DELETE CASCADE,
+ request_id TEXT NOT NULL,
+ PRIMARY KEY (task_id, request_id)
+);
 CREATE TRIGGER project_task_files_history AFTER UPDATE OF revoked ON project_task_chat_files
 WHEN NEW.revoked<>OLD.revoked
 BEGIN

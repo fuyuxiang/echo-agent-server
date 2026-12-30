@@ -150,6 +150,22 @@ it('requires the original manifest, live device and revision for a single automa
   expect((await snapshot()).runs).toHaveLength(0)
 })
 
+it('does not renew an expired or revoked file grant by replaying an old request',async()=>{
+  const {path,ref,taskId}=await setup()
+  const grant=()=>({expectedRevision:1,deviceId:randomUUID(),clientRequestId:randomUUID(),chatFileInputs:[ref]})
+  const expired=grant(),cancelled=grant(),url=path+'/grant'
+  const first=await request('member','POST',url,expired)
+  expect(first.statusCode,first.body).toBe(200)
+  expect((await request('member','POST',url,expired)).json().data).toEqual(first.json().data)
+  db.prepare('UPDATE project_execution_grants SET expires_at=0 WHERE task_id=?').run(taskId)
+  expect((await request('member','POST',url,expired)).statusCode).toBe(409)
+  expect((await request('member','POST',url,cancelled)).statusCode).toBe(200)
+  expect((await request('member','DELETE',url,{grantId:cancelled.clientRequestId})).json().data.revoked).toBe(true)
+  for(const old of [cancelled,expired]) expect((await request('member','POST',url,old)).statusCode).toBe(409)
+  expect((await snapshot('member')).tasks[0].executionGrant).toBeUndefined()
+  expect((await request('member','POST',url,grant())).statusCode).toBe(200)
+})
+
 interface Receipt { text:string; replyTo:string; references:{kind:string;id:string}[]; attachments:unknown[] }
 async function receipts(source:string) {
   const page = (await request('reader','GET',base+'/conversation')).json().data

@@ -131,6 +131,10 @@ export function registerExecution(s:S) {
       }
       if(db.prepare('SELECT 1 FROM project_execution_grants WHERE id=? AND task_id<>?').get(clientRequestId,taskId))
         throw new ProjectError(409,'本次授权请求已使用')
+      if(fields.chatFileInputs && !db.prepare('INSERT OR IGNORE INTO project_task_chat_file_grants(task_id,request_id) VALUES (?,?)')
+        .run(taskId,clientRequestId).changes) {
+        throw new ProjectError(409,'群附件执行授权已失效，请重新核对并授权')
+      }
       const expiresAt=Date.now()+24*60*60*1000
       db.prepare('DELETE FROM project_execution_grants WHERE task_id=?').run(taskId)
       db.prepare('INSERT INTO project_execution_grants(task_id,project_id,actor_id,id,device_id,revision,expires_at) VALUES (?,?,?,?,?,?,?)')
