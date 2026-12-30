@@ -229,7 +229,8 @@ export async function meteredFetch(input: string | URL | Request, init: RequestI
     };
     let response: Response;
     try {
-        response = await fetch(input, { ...init, signal });
+        const projectImage = ctx.source === 'project_conversation' && (meta.source === 'vision' || meta.source === 'ocr');
+        response = await fetch(input, { ...init, ...(projectImage && { redirect: 'error' }), signal });
     }
     catch (e) {
         settleCall(ctx.db, id, empty, null, 'failed', false, failureCode(e, e instanceof Error ? e.name : 'network'));

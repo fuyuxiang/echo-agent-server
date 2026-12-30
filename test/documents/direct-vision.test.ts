@@ -214,3 +214,68 @@ it('enforces text-only transfers independently of the selected layout mode',asyn
   expect(inputs).toHaveLength(1)
   expect(typeof inputs[0].content).toBe('string')
 })
+
+it('keeps chart cache and conflicting visual numbers separate instead of declaring agreement',async()=>{
+  const {deck} = await fixtures()
+  const {default:JSZip}=await import('jszip')
+  const zip = await JSZip.loadAsync(deck)
+  zip.file('ppt/slides/slide8.xml','<p:sld><p:spTree><c:chart r:id="graph"/><a:blip r:embed="image"/></p:spTree></p:sld>')
+  zip.file('ppt/media/image8.png', Buffer.from(image('figure.png').base64,'base64'))
+  intercept(content=>{
+    const {id,page}=JSON.parse(content[1].text)
+    const value={mode:'general',answer:'图表数字核对一致。',observations:[{id,page,text:'图上显示 42'}]}
+    return Response.json({choices:[{message:{content:JSON.stringify(value)}}]})
+  })
+  const reply = await answer(await send([{name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    base64:await zip.generateAsync({type:'base64'})}], '@echo 第8页的实际值'))
+  expect(reply.text).toMatch(/图表缓存.*58\.2.*图像观察.*42.*差异/)
+  expect(reply.text).not.toContain('核对一致')
+})
+
+it('keeps partial image evidence but rejects answers inferred from missing pages',async()=>{
+  intercept(content=>{
+    const {id,page}=JSON.parse(content[1].text)
+    const value={mode:'general',answer:'两张已核对一致。',observations:[{id,page,text:'第一张可见 42'}]}
+    return Response.json({choices:[{message:{content:JSON.stringify(value)}}]})
+  })
+  const reply = await answer(await send([image('a.png'),image('b.png','red')]))
+  expect(reply.text).toMatch(/主模型已看图.*a.png/)
+  expect(reply.text).toMatch(/未取得有效.*b.png/)
+  expect(reply.text).not.toContain('核对一致')
+  expect(reply.references).toHaveLength(1)
+})
+
+it('does not follow redirects on project vision or OCR calls',async()=>{
+  const { usageContext, meteredFetch } = await import('../../src/gateway/usage.js')
+  const redirects:string[] = []
+  vi.stubGlobal('fetch',vi.fn(async (_url:string, init:RequestInit)=>{
+    redirects.push(String(init.redirect))
+    return Response.json({text:'ok'})
+  }))
+  await usageContext.run({db,cfg:app.deps.cfg,source:'project_conversation'},async()=>{
+    for (const source of ['vision','ocr']) {
+      const response = await meteredFetch('https://approved.example', {method:'POST'}, {source,units:{inputImages:1}})
+      await response.json()
+    }
+  })
+  expect(redirects).toEqual(['error','error'])
+})
+
+it('rejects a page number borrowed from another attachment even when the image ids are valid',async()=>{
+  const {composeAnswer}=await import('../../src/projects/conversation-answer.js')
+  intercept(content=>{
+    const {id,page}=JSON.parse(content[1].text)
+    const value={mode:'general',answer:'附件1第3页已核对。',observations:[{id,page,text:'编号 42'}]}
+    return Response.json({choices:[{message:{content:JSON.stringify(value)}}]})
+  })
+  const reply=await composeAnswer(app.deps,{
+    question:'核对编号',full:false,linked:false,modelId:null,signal:new AbortController().signal,
+    check(){},notices:[],facts:async()=>[],
+    documentRevision:(await app.inject({url:path+'/settings',headers})).json().data.documentCapabilities.revision,
+    observations:[{fileId:'b',messageId:'m',title:'附件 2 · deck.pptx',page:3,text:'摘录'}],
+    visuals:[{fileId:'a',messageId:'m',title:'附件 1 · a.png',id:'e1',page:1,form:'embeddedImage',
+      mime:'image/png',bytes:Buffer.from(image('a.png').base64,'base64')}]
+  })
+  expect(reply.text).toContain('回答引用了本轮未核对的材料')
+  expect(reply.text).not.toContain('附件1第3页已核对')
+})
