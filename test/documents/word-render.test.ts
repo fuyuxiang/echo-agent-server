@@ -118,3 +118,13 @@ it('keeps text-only requests image-free, marks an image limit and never expands 
   expect(opts.describe).toHaveBeenCalledTimes(1)
   expect(result.notices.join('')).toMatch(/第 2 页.*未核对/)
 })
+
+it('checks Writer independently and redacts internal conversion failures', async () => {
+  const { createWordHealth } = await import('../../src/operations/document-health.js')
+  const run = vi.fn().mockResolvedValueOnce('word_font').mockRejectedValueOnce(Error('/private/secret'))
+  const word = createWordHealth(true, run)
+  expect(await word.check()).toMatchObject({status:'unavailable',code:'word_font'})
+  expect(JSON.stringify(await word.check())).not.toMatch(/secret/)
+  expect((await createWordHealth(false,run).check()).status).toBe('disabled')
+  expect(run).toHaveBeenCalledTimes(2)
+})

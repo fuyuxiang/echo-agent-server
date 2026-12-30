@@ -484,6 +484,27 @@ describe('模型配置', () => {
 })
 
 describe('健康检查', () => {
+  it('解析与 Word 分页独立复检，未开通能力不触发模型或 Writer', async () => {
+    const { app, db } = await setup({projectEchoAnalysis:true, projectEchoDocuments:true, documentPlanner:true})
+    const fetch = vi.spyOn(globalThis,'fetch').mockRejectedValue(Error('not expected'))
+    try {
+      const headers = bearer((await login(app,'admin','admin-password')).accessToken)
+      for (const name of ['document-parse','word-render']) {
+        const url = '/api/v1/admin/' + name + '/check'
+        const member = bearer((await login(app,'alice','alice-password')).accessToken)
+        expect((await app.inject({method:'POST', url, headers:member})).statusCode).toBe(403)
+        const result = (await app.inject({method:'POST', url, headers})).json().data
+        expect(result.status).toBe(name === 'word-render' ? 'disabled' : 'ready')
+      }
+      const system = (await app.inject({url:'/api/v1/admin/system', headers})).json().data
+      expect(system).toMatchObject({documentParse:{status:'ready'}, wordRender:{status:'disabled'}, documentVision:{status:'disabled'}})
+      const health = (await app.inject({url:'/api/v1/health'})).json()
+      expect(health).toMatchObject({ok:true, wordRender:system.wordRender, documentParse:system.documentParse})
+      expect(JSON.stringify(health)).not.toMatch(/SECRET|FIRST|SECOND/)
+      expect(fetch).not.toHaveBeenCalled()
+    } finally { fetch.mockRestore(); await app.close(); db.close() }
+  })
+
   it('PPT 自检独立于服务存活，未启用时不启动转换，只有管理员可请求', async () => {
     const { app, db } = await setup({ projectEchoAnalysis: false })
     try {

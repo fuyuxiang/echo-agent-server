@@ -39,9 +39,15 @@ async function probe(): Promise<SlideIssue | undefined> {
 
 // Liveness checks must neither wait for LibreOffice nor start one process per poll.
 export function createSlideHealth(enabled: boolean, run = probe) {
-  const checking: SlideHealth = { status: 'checking', code: 'checking', message: '正在验证 PPT 整页转图', checkedAt: null }
+  return createHealth(enabled, run, slideIssues, '正在验证 PPT 整页转图', '整页转换和图片内容检查通过',
+    '未开启项目群附件分析或文档分析')
+}
+
+export function createHealth(enabled: boolean, run: () => Promise<string | undefined>, issues: Record<string, string>,
+  pendingMessage: string, ready: string, disabled: string) {
+  const checking: SlideHealth = { status: 'checking', code: 'checking', message: pendingMessage, checkedAt: null }
   let state: SlideHealth = enabled ? checking :
-    { status: 'disabled', code: 'disabled', message: '未开启项目群附件分析或文档分析', checkedAt: null }
+    { status: 'disabled', code: 'disabled', message: disabled, checkedAt: null }
   let pending: Promise<SlideHealth> | undefined
   function check(): Promise<SlideHealth> {
     if (!enabled) return Promise.resolve(state)
@@ -51,8 +57,8 @@ export function createSlideHealth(enabled: boolean, run = probe) {
       .then(code => {
         const checkedAt = Date.now()
         state = code
-          ? { status: 'unavailable', code, message: slideIssues[code], checkedAt }
-          : { status: 'ready', code: 'ok', message: '整页转换和图片内容检查通过', checkedAt }
+          ? { status: 'unavailable', code, message: issues[code], checkedAt }
+          : { status: 'ready', code: 'ok', message: ready, checkedAt }
         return state
       }).finally(() => { pending = undefined })
     return pending

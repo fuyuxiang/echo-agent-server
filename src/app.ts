@@ -4,6 +4,7 @@ import { registerSecurityCheckRoutes } from './routes/security-checks.js'
 import { registerReviewLocks } from './operations/review-lock.js'
 import { usageContext } from './gateway/usage.js'
 import { registerGatewayAdminRoutes } from './routes/gateway-admin.js'
+import { createParserHealth, createWordHealth } from './operations/document-health.js'
 import { createSlideHealth } from './operations/slide-health.js'
 import { registerOperationsRoutes } from './routes/operations.js'
 import Fastify, { type FastifyInstance } from 'fastify'
@@ -173,7 +174,10 @@ export function buildApp(opts: BuildOptions): FastifyInstance {
   app.register(multipart, { limits: { fileSize: cfg.maxUploadBytes, files: 1 } })
   app.decorate('authenticate', makeAuthenticate(db))
 
-  const slideHealth = createSlideHealth(cfg.projectEchoAnalysis && cfg.projectEchoDocuments)
+  const documents = cfg.projectEchoAnalysis && cfg.projectEchoDocuments
+  const slideHealth = createSlideHealth(documents)
+  const parserHealth = createParserHealth(documents)
+  const wordHealth = createWordHealth(documents && cfg.documentPlanner && cfg.wordPageRender)
   app.get('/api/v1/health', async () => {
     // 暴露实际生效的模型能力。配置里写着 bge-m3 但跑的是占位实现时,
     // 从模型名看不出差别 —— 而两者的检索质量差一个量级。
@@ -204,6 +208,8 @@ export function buildApp(opts: BuildOptions): FastifyInstance {
       version: 1,
       schemaVersion: db.pragma('user_version', { simple: true }),
       slideRender: slideHealth.current(),
+      documentParse: parserHealth.current(),
+      wordRender: wordHealth.current(),
       models: {
         embedder: deps.embedder.model,
         embedDim: deps.embedder.dim,
@@ -270,7 +276,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance {
   registerPromotionRoutes(app)
   registerLlmRoutes(app)
   registerGatewayAdminRoutes(app)
-  registerOperationsRoutes(app, slideHealth)
+  registerOperationsRoutes(app, {slideHealth, parserHealth, wordHealth})
   registerAdministrationRoutes(app)
   registerSecurityCheckRoutes(app)
   registerSyncRoutes(app)

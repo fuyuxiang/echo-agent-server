@@ -15,20 +15,26 @@ import { requireAdmin, requireCurator, type AuthedRequest } from '../auth/jwt.js
 import { loadManagementContext } from '../auth/scopes.js';
 import { enqueueIngest } from '../kb/ingest/worker.js';
 import { settings } from '../gateway/usage.js';
+import { documentVisionHealth } from '../operations/document-health.js';
 import type { createSlideHealth } from '../operations/slide-health.js';
-export function registerOperationsRoutes(app: FastifyInstance, slideHealth: ReturnType<typeof createSlideHealth>): void {
+export function registerOperationsRoutes(app: FastifyInstance,
+    {slideHealth, parserHealth, wordHealth}: Record<'slideHealth'|'parserHealth'|'wordHealth', ReturnType<typeof createSlideHealth>>): void {
     const { db } = app.deps;
     const admin = { preHandler: [app.authenticate, requireAdmin] };
     const reviewer = { preHandler: [app.authenticate, requireCurator] };
-    app.post('/api/v1/admin/slide-render/check', {
-        ...admin, config: { rateLimit: { max: 6, timeWindow: '1 minute' } }
-    }, async (_req, reply) => reply.header('cache-control', 'no-store').send(ok(await slideHealth.check())));
+    for (const [name, health] of Object.entries({'slide-render':slideHealth, 'word-render':wordHealth, 'document-parse':parserHealth})) {
+        app.post('/api/v1/admin/' + name + '/check', {
+            ...admin, config: { rateLimit: { max: 6, timeWindow: '1 minute' } }
+        }, async (_req, reply) => reply.header('cache-control', 'no-store').send(ok(await health.check())));
+    }
     app.get('/api/v1/admin/system', admin, async (_req, reply) => {
         let snapshots:{createdAt:number,bytes:number}[]=[];let backupReadable=true;
         try{const names=(await readdir(app.deps.cfg.backupDir)).filter(x=>/^echo-.*\.db$/.test(x));snapshots=await Promise.all(names.map(async name=>{const file=await stat(join(app.deps.cfg.backupDir,name));return{createdAt:file.mtimeMs,bytes:file.size}}));snapshots.sort((a,b)=>b.createdAt-a.createdAt)}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')backupReadable=false}
         const backup={intervalHours:app.deps.cfg.backupIntervalHours,retention:app.deps.cfg.backupRetention,readable:backupReadable,snapshots:snapshots.length,latest:snapshots[0]??null,lastFullGeneratedAt:Number((db.prepare("SELECT value FROM product_metadata WHERE key='last_full_backup_generated_at'").get() as any)?.value)||null};
 
-        return reply.send(ok({ slideRender: slideHealth.current(), backup,schemaVersion: db.pragma('user_version', { simple: true }), assets: await assetCount(app.deps.cfg.storageDir), antivirusConfigured:!!app.deps.cfg.antivirusHost,calls: (db.prepare('SELECT COUNT(*) AS n FROM model_calls').get() as any).n, unsettled: (db.prepare("SELECT COUNT(*) AS n FROM model_calls WHERE accounting_state!='complete'").get() as any).n, capabilities: { '语义嵌入': app.deps.embedder.semantic, '交叉编码精排': app.deps.reranker.crossEncoder, '图像理解': app.deps.vlmClient.configured, '文字识别': app.deps.ocrClient.configured, '音频转写': app.deps.transcriptionClient.configured } }));
+        return reply.send(ok({ slideRender: slideHealth.current(), wordRender:wordHealth.current(),
+            documentParse:parserHealth.current(), documentVision:documentVisionHealth(db,app.deps.cfg),
+            backup,schemaVersion: db.pragma('user_version', { simple: true }), assets: await assetCount(app.deps.cfg.storageDir), antivirusConfigured:!!app.deps.cfg.antivirusHost,calls: (db.prepare('SELECT COUNT(*) AS n FROM model_calls').get() as any).n, unsettled: (db.prepare("SELECT COUNT(*) AS n FROM model_calls WHERE accounting_state!='complete'").get() as any).n, capabilities: { '语义嵌入': app.deps.embedder.semantic, '交叉编码精排': app.deps.reranker.crossEncoder, '图像理解': app.deps.vlmClient.configured, '文字识别': app.deps.ocrClient.configured, '音频转写': app.deps.transcriptionClient.configured } }));
     });
     let backingUp = false;
     app.post('/api/v1/admin/system/backup', admin, async (req, reply) => {
