@@ -303,3 +303,31 @@ it('accepts text-only document calls on unverified connections, rejecting images
   expect((await send([{type:'file',file_id:'file'}])).statusCode).toBe(400)
   expect(fetch).toHaveBeenCalledTimes(1)
 })
+
+it('reserves for two images independently of base64, checks final bytes, and keeps unanswered charges pending', async () => {
+  const { recordProbe, documentCapabilities } = await import('../src/models/document-capabilities.js')
+  const { resolveChatConfig } = await import('../src/models/chat-config.js')
+  const cfg = app.deps.cfg
+  cfg.directDocumentVision = true
+  const chat = resolveChatConfig(db,cfg)
+  recordProbe(db,cfg,chat,'verified',2)
+  const headers = { authorization:'Bearer '+accessToken, 'x-echo-document-revision':documentCapabilities(db,cfg,chat).revision }
+  const image = { type:'image_url', image_url:{ url:'data:image/png;base64,' + 'YWFh'.repeat(5000) } }
+  const payload = (text:string) => ({messages:[{role:'user',content:[{type:'text',text},image,image]}],max_tokens:64})
+  const send = (text:string) => app.inject({method:'POST',url:'/api/v1/llm/v1/chat/completions',headers,payload:payload(text)})
+  const fetch = vi.fn(async (_url:string, _init:RequestInit) => Response.json({error:'no result'},{status:502}))
+  vi.stubGlobal('fetch',fetch)
+  const room = 2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(payload('')))
+  expect((await send('x'.repeat(room))).statusCode).toBe(413)
+  expect(fetch).not.toHaveBeenCalled()
+  expect((await send('问题')).statusCode).toBe(502)
+  const row = db.prepare('SELECT * FROM model_calls').get() as any
+  expect(row.accounting_state).toBe('unknown')
+  expect(row.reserved_tokens).toBeGreaterThan(2*4096)
+  expect(row.reserved_tokens).toBeLessThan(10000)
+  expect(JSON.parse(row.units_json)).toMatchObject({inputImages:2,requestBytes:Buffer.byteLength(String(fetch.mock.calls[0][1].body))})
+  expect(fetch).toHaveBeenCalledTimes(1)
+  db.prepare("INSERT INTO quota_rules(id,target_type,target_id,window,token_limit,currency,updated_at) VALUES('doc','org','','month',16000,'CNY',0)").run()
+  expect((await send('问题')).statusCode).toBe(429)
+  expect(fetch).toHaveBeenCalledTimes(1)
+})

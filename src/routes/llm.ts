@@ -1,5 +1,5 @@
 import { authenticateKey } from '../gateway/keys.js'
-import { meteredFetch, usageContext, settings, QuotaError, UsageObserver } from '../gateway/usage.js'
+import { DOCUMENT_REQUEST_LIMIT, documentImageUsage, meteredFetch, usageContext, settings, QuotaError, UsageObserver } from '../gateway/usage.js'
 import { LlmStreamDeadline, LlmStreamFailure, SseFrames, streamErrorFrame } from '../gateway/llm-stream.js'
 import { once } from 'node:events'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
@@ -100,15 +100,16 @@ export function registerLlmRoutes(app: FastifyInstance): void {
       const upstreamModel = chatProtocol ? forwardedChatModel(m, incoming.model) : m.model
       if (!upstreamModel) return proxyError(reply, openAiCompatible, 400, 4001, '该模型不在组织可用模型列表中')
       const revision = req.headers['x-echo-document-revision']
+      let imageUrls: string[] | undefined
       if (revision !== undefined) {
         const snapshot = documentCapabilities(db, app.deps.cfg, {...m, model:upstreamModel})
         const doc = DocumentMessages.safeParse(incoming.messages)
         if (!doc.success || extra || incoming.tools || incoming.functions) {
           return proxyError(reply, openAiCompatible, 400, 4001, '文档分析仅支持文字和内嵌页图')
         }
-        const images = doc.data.reduce((count, message) => count + (typeof message.content === 'string' ? 0
-          : message.content.filter(part => part.type === 'image_url').length), 0)
-        if (protocol !== 'chat' || revision !== snapshot.revision || images > snapshot.mainImages) {
+        imageUrls = doc.data.flatMap(message => typeof message.content === 'string' ? []
+          : message.content.flatMap(part => part.type === 'image_url' ? [part.image_url.url] : []))
+        if (protocol !== 'chat' || revision !== snapshot.revision || imageUrls.length > snapshot.mainImages) {
           return proxyError(reply, openAiCompatible, 409, 4091, '图文接收模型或能力已变化，请重新确认')
         }
       }
@@ -129,6 +130,11 @@ export function registerLlmRoutes(app: FastifyInstance): void {
       } else if (protocol === 'responses') upstreamBody.max_output_tokens = Math.min(policy.max_output_tokens, Number.isFinite(requested)&&requested>0?Math.floor(requested):policy.max_output_tokens)
       if(['images','speech'].includes(protocol))delete upstreamBody.stream
       if (protocol === 'chat' && parsed.data.stream) upstreamBody.stream_options = {...(upstreamBody.stream_options ?? {}),include_usage:true}
+      const serialized = JSON.stringify(upstreamBody)
+      const usage = imageUrls && documentImageUsage(serialized, imageUrls, upstreamBody.max_completion_tokens ?? upstreamBody.max_tokens)
+      if (usage && usage.units.requestBytes > DOCUMENT_REQUEST_LIMIT) {
+        return proxyError(reply, openAiCompatible, 413, 4131, '完整文档请求超过 2 MiB，请缩小范围')
+      }
       app.audit(req, 'llm_chat', undefined, {
         model: upstreamBody.model,
         messages: Array.isArray(parsed.data.messages) ? parsed.data.messages.length : 0,
@@ -158,7 +164,7 @@ export function registerLlmRoutes(app: FastifyInstance): void {
               authorization: `Bearer ${m.key}`,
               ...(protocol === 'anthropic' ? { 'x-api-key': m.key, 'anthropic-version': '2023-06-01' } : {})
             },
-            body: JSON.stringify(upstreamBody),
+            body: serialized,
             signal
           }, {
             source: chatProtocol ? 'desktop_chat' : protocol,
@@ -167,7 +173,8 @@ export function registerLlmRoutes(app: FastifyInstance): void {
             streamObserver,
             units: protocol === 'images' ? { requestedImages: Number(upstreamBody.n ?? 1) }
               : protocol === 'speech' ? { inputCharacters: Array.from(String(upstreamBody.input ?? upstreamBody.text ?? '')).length }
-                : undefined
+                : undefined,
+            ...usage
           })
         } catch (e) {
           if (reply.raw.destroyed) return reply

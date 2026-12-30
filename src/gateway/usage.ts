@@ -149,6 +149,18 @@ interface Meta {
     streamObserver?: UsageObserver;
     units?: Record<string, number | string>;
 }
+export const DOCUMENT_REQUEST_LIMIT = 2 * 1024 * 1024
+
+/** Reserve the existing per-page allowance. Base64 only consumes the wire budget. */
+export function documentImageUsage(serialized: string, imageUrls: string[], outputTokens: number) {
+    const requestBytes = Buffer.byteLength(serialized)
+    const textBytes = requestBytes - imageUrls.reduce((sum, url) => sum + Buffer.byteLength(url), 0)
+    return {
+        estimatedTokens: textBytes + 4096 * imageUrls.length + outputTokens,
+        units: { inputImages: imageUrls.length, requestBytes }
+    }
+}
+
 export function beginCall(ctx: UsageContext, meta: Meta, reserved: number): string {
     const { db } = ctx;
     recoverStaleCalls(db);
