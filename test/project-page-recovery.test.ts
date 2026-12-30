@@ -120,3 +120,25 @@ it('drops an in-flight caption if the original lease expires before it returns',
   await expect(save).rejects.toThrow()
   expect(db.prepare("SELECT 1 FROM project_echo_pages WHERE status='read'").get()).toBeUndefined()
 })
+
+it('uses the selected organization model for each full-text batch and reuses only checked temporary extracts', async () => {
+  const chat = await import('../src/models/structured-chat.js')
+  const ask = vi.spyOn(chat, 'callStructuredChat').mockImplementation(async (_db, _cfg, request) => {
+    expect(request.projectModelId).toBe('approved')
+    const { parts } = JSON.parse(request.user) as { parts: { text:string }[] }
+    return { quotes: parts.map(p => p.text.slice(-50)) }
+  })
+  try {
+    const deps = { db, cfg, vlmClient: { configured: false }, ocrClient: { configured: false } } as unknown as Deps
+    const data = Buffer.from('正文'.repeat(20000) + '已至末段')
+    const analyze = () => analyzeFiles(deps, [input], () => ({ name:'long.md', mime:'text/markdown',data }),
+      new AbortController().signal, () => {}, { ...job, modelId:'approved' })
+    const result = await analyze()
+    const calls = ask.mock.calls.length
+    expect(calls).toBeGreaterThan(2)
+    expect(result.observations.at(-1)?.text).toContain('已至末段')
+    expect(result.notices.join('')).toContain('批核对')
+    expect((await analyze()).observations).toEqual(result.observations)
+    expect(ask).toHaveBeenCalledTimes(calls)
+  } finally { ask.mockRestore() }
+})

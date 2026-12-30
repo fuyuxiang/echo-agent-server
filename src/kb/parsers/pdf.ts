@@ -51,9 +51,14 @@ export async function readPdfPages(data: Buffer, options: VisualOptions) {
   let release: Promise<void> | undefined
   const cancel = () => { release = parser.destroy().catch(() => {}) }
   try {
-    const { total, pages } = await parser.getInfo({ first: 12, parsePageInfo: true })
     options.signal.addEventListener('abort', cancel, { once: true })
-    for (let page = 1; page <= Math.min(total, 100); page++) {
+    const requested = options.targetPages
+    const { total, pages } = await parser.getInfo({ ...(requested ? { partial: requested.slice(0, 12) } : { first: 12 }), parsePageInfo: true })
+    options.check()
+    const selected = requested?.filter(page => page <= total) ?? Array.from({length:Math.min(total,100)}, (_,i) => i+1)
+    if (requested) notices.push('PDF 共 ' + total + ' 页，本轮只分析所选范围内的 ' + selected.length + ' 页。')
+    if (requested?.some(p => p > total)) notices.push('指定的部分页码超出文档范围。')
+    for (const [index, page] of selected.entries()) {
       options.check()
       const partial = [page]
       const layer = await parser.getText({ partial }).catch(() => undefined)
@@ -61,7 +66,7 @@ export async function readPdfPages(data: Buffer, options: VisualOptions) {
       const text = layer?.pages[0]?.text.trim() ?? ''
       if (!layer) missingText.push(page)
       let caption = ''
-      const size = pages[page - 1]
+      const size = pages.find(p => p.pageNumber === page)
       if (size && size.width > 0 && size.height > 0) {
         const scale = 1600 / Math.max(size.width, size.height)
         const preview = await parser.getScreenshot({ partial, scale, imageBuffer: true, imageDataUrl: false }).catch(() => undefined)
@@ -73,14 +78,15 @@ export async function readPdfPages(data: Buffer, options: VisualOptions) {
           options.check()
         }
         if (!caption) missed.push(page)
-      } else if (page <= 12) missed.push(page)
+      } else if (index < 12) missed.push(page)
       const content = [text, caption && '页面识别 ' + caption].filter(Boolean).join('\n')
       if (content) parts.push({ text: content, page })
       options.pageRead?.record([{ page, status: !content ? 'failed' : !caption || !layer ? 'partial' : 'read' }])
     }
-    if (total > 100) notices.push('共 ' + total + ' 页，仅解析前 100 页。')
+    if (!requested && total > 100) notices.push('共 ' + total + ' 页，仅解析前 100 页。')
     if (missingText.length) notices.push('文字层未读页码为 ' + missingText.join('、') + '。')
-    if (total > 12) notices.push('第 13 页起未核对图像。')
+    if (selected.length > 12) notices.push('本轮所选范围自第 ' + selected[12] + ' 页起未核对图像，可继续询问“第 ' +
+      selected[12] + ' 到 ' + Math.min(total,selected[12]+11) + ' 页”。')
     if (missed.length) notices.push('未能识别图像的页码为 ' + missed.join('、') + '。')
     return { parts, notices }
   } finally {

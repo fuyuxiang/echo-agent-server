@@ -12,6 +12,7 @@ export type VisualOptions = ReadOptions & { describe: NonNullable<ReadOptions['d
 
 export interface ReadOptions {
   pageRead?: PageRead
+  targetPages?: number[]
   check: () => void
   describe?: (data: Buffer, mime: string) => Promise<string>
 }
