@@ -62,6 +62,7 @@ export function bindRequest(db: DB, request: EchoRequest, source: Source, parent
     joinedAt: member.joinedAt, role: member.role, replyRevision: parent?.revision }
   db.prepare('INSERT INTO project_echo_inputs(message_id,revision,request_json,file_count) VALUES (?,?,?,?)')
     .run(source.id, source.revision, JSON.stringify(bound), inputs.length)
+  return bound
 }
 
 export interface Observation {

@@ -303,8 +303,9 @@ export class ProjectConversation {
         if (input.echoRequest.publicSearch === 'policy') {
           validateSearch(this.app.deps.cfg, project.name, input.echoRequest.search)
         }
-        bindRequest(this.db, input.echoRequest, message, origin,
+        const request = bindRequest(this.db, input.echoRequest, message, origin,
           readProjectSettings(this.db, project.id).revision, gatewaySettings(this.db).revision, member)
+        if (!this.inputsEnabled(request)) throw new ProjectChatFault(409, '组织已停用文档分析，请取消选择后重新发送')
       }
       for (const target of experts) {
         if (mentions.includes(target.id)) this.enqueue(project.id, message, userId, target.id, target.revision, 'mention')
@@ -876,6 +877,12 @@ export class ProjectConversation {
     }).immediate()
   }
 
+  private inputsEnabled(request: BoundRequest) {
+    if (this.app.deps.cfg.projectEchoDocuments || !request.inputs.length) return true
+    const image = this.db.prepare("SELECT 1 FROM project_chat_files WHERE message_id=? AND id=? AND mime LIKE 'image/%'")
+    return request.inputs.every(file => image.get(file.messageId,file.fileId))
+  }
+
   private async analyze(job: Job, project: Project, source: MessageRow, policy: ModelPolicy, request: BoundRequest) {
     const deps = this.app.deps
     if (request.policyRevision !== policy.revision || request.gatewayRevision !== policy.gatewayRevision) {
@@ -905,7 +912,7 @@ export class ProjectConversation {
     const current = () => {
       const live = this.live(job)
       return live && !signal.aborted && (!request.search || searchPolicy(deps.cfg)?.revision === request.search.revision)
-        && deps.cfg.projectEchoAnalysis && this.modelPolicyCurrent(project.id, policy)
+        && deps.cfg.projectEchoAnalysis && this.inputsEnabled(request) && this.modelPolicyCurrent(project.id, policy)
         && this.db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role=? AND joined_at=?')
           .get(project.id, job.triggeringUserId, request.role, request.joinedAt)
         && this.allowedDocuments(project, live.audience, [...guards])
