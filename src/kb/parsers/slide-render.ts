@@ -4,38 +4,14 @@ import { constants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { elements, openOffice, type VisualOptions } from './office.js'
+import type { VisualOptions } from './office.js'
+import { prepareOfficeRender } from '../../documents/core/render-preflight.js'
 import { convertWithWorker } from './slide-socket.js'
 import type { SlideIssue } from './slide-issues.js'
 import { EmptyCaptionError } from '../services/vlm.js'
 
 type SlideOptions = VisualOptions & { onSlideFailure?: (code: SlideIssue, page?: number) => void }
 type Convert = (dir: string, signal: AbortSignal) => Promise<void | SlideIssue>
-
-// Only accept scanned OOXML with a normal presentation entry point. Even a
-// harmless external hyperlink disables conversion. Structural parsing remains.
-async function blockedReason(data: Buffer): Promise<SlideIssue | undefined> {
-  const pack = await openOffice(data)
-  const types = await pack.xml('[Content_Types].xml')
-  if (!types || !elements(types, 'Override').some(e => e.getAttribute('PartName') === '/ppt/presentation.xml' &&
-    e.getAttribute('ContentType') === 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml')) return 'invalid_package'
-  for (const name of pack.names) {
-    if (/^ppt\/printerSettings\/printerSettings\d+\.bin$/i.test(name)) continue
-    if (/(?:\.bin$|macrosheets?|activeX|customUI|embeddings?|oleObject)/i.test(name)) return 'unsafe_object'
-    if (/^ppt\/slides\/[^/]+\.xml$/i.test(name)) {
-      const root = await pack.xml(name)
-      if (!root) return 'invalid_package'
-      if (elements(root, 'cNvPr').some(e => /^(1|true|on)$/i.test(e.getAttribute('hidden') ?? ''))) return 'hidden_shape'
-    }
-    if (!/\.rels$/i.test(name)) continue
-    const links = await pack.xml(name)
-    if (!links) return 'invalid_package'
-    if (elements(links, 'Relationship').some(link =>
-      /^external$/i.test(link.getAttribute('TargetMode')?.trim() ?? '') ||
-      /[:\\]|^\/\//.test(link.getAttribute('Target') ?? '') ||
-      /vbaProject|oleObject|activeX/i.test(link.getAttribute('Type') ?? ''))) return 'unsafe_link'
-  }
-}
 
 const convert: Convert = async (dir, signal) => {
   const mac = process.platform === 'darwin'
@@ -132,9 +108,9 @@ export async function renderSlides(data: Buffer, count: number, selected: number
     return captions
   }
   check()
-  const blocked = await blockedReason(data).catch(() => 'invalid_package' as const)
+  const prepared = await prepareOfficeRender(data, 'pptx')
   check()
-  if (blocked) return failed(blocked)
+  if ('error' in prepared) return failed(prepared.error)
   const socket = process.env.ECHO_SLIDE_RENDER_SOCKET
   const pdf = socket && run === convert
     ? await convertWithWorker(socket, data, options.signal)
