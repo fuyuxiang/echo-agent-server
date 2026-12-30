@@ -12,6 +12,12 @@ CREATE TABLE project_task_chat_files (
  UNIQUE (task_id, position)
 );
 CREATE INDEX project_task_file_sources ON project_task_chat_files(message_id);
+CREATE TRIGGER project_task_files_history AFTER UPDATE OF revoked ON project_task_chat_files
+WHEN NEW.revoked<>OLD.revoked
+BEGIN
+ UPDATE projects SET conversation_history_revision=conversation_history_revision+1
+  WHERE id=(SELECT project_id FROM project_tasks WHERE id=NEW.task_id);
+END;
 CREATE TRIGGER project_task_files_changed AFTER UPDATE OF revision,withdrawn_at ON project_chat_messages
 WHEN NEW.revision<>OLD.revision OR NEW.withdrawn_at IS NOT NULL
 BEGIN
@@ -27,4 +33,10 @@ CREATE TRIGGER project_task_files_leave AFTER DELETE ON project_members
 BEGIN
  UPDATE project_task_chat_files SET revoked=1 WHERE task_id IN
   (SELECT id FROM project_tasks WHERE project_id=OLD.project_id AND created_by=OLD.user_id);
+END;
+CREATE TRIGGER project_task_files_disabled AFTER UPDATE OF status ON users
+WHEN NEW.status<>'active'
+BEGIN
+ UPDATE project_task_chat_files SET revoked=1 WHERE task_id IN
+  (SELECT id FROM project_tasks WHERE created_by=OLD.id);
 END;

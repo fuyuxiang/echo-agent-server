@@ -127,17 +127,21 @@ export function taskDocumentGuards(db: DB, projectId: string, taskId: string) {
   return [...documents]
 }
 
-// A secondary source must not bypass the project discussion's visibility checks.
-export function assignmentVisible(s: ProjectServices, p: Project, taskId: string) {
-  try {
-    if (s.db.prepare(`SELECT 1 FROM project_task_chat_files i JOIN project_tasks t ON t.id=i.task_id
+export function taskChatFilesVisible(db: DB, projectId: string, taskId: string) {
+  return !db.prepare(`SELECT 1 FROM project_task_chat_files i JOIN project_tasks t ON t.id=i.task_id
       LEFT JOIN project_chat_messages m ON m.id=i.message_id AND m.project_id=t.project_id
       LEFT JOIN project_chat_files f ON f.message_id=m.id AND f.id=i.file_id
       LEFT JOIN project_members pm ON pm.project_id=t.project_id AND pm.user_id=t.created_by
       LEFT JOIN users u ON u.id=pm.user_id
       WHERE i.task_id=? AND t.project_id=? AND (i.revoked=1 OR f.id IS NULL OR m.withdrawn_at IS NOT NULL
         OR m.revision<>i.revision OR m.author_id<>t.created_by OR t.assignee_id IS NOT t.created_by
-        OR u.id IS NULL OR u.status<>'active' OR pm.role NOT IN ('admin','collaborator')) LIMIT 1`).get(taskId,p.id)) return false
+        OR u.id IS NULL OR u.status<>'active' OR pm.role NOT IN ('admin','collaborator')) LIMIT 1`).get(taskId,projectId)
+}
+
+// A secondary source must not bypass the project discussion's visibility checks.
+export function assignmentVisible(s: ProjectServices, p: Project, taskId: string) {
+  try {
+    if (!taskChatFilesVisible(s.db,p.id,taskId)) return false
     const guards = taskDocumentGuards(s.db,p.id,taskId)
     return !guards.length || s.conversation.allowedDocuments(p,projectAudienceClearance(s.db,p.id),guards)
   } catch (error) {

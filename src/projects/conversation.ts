@@ -11,7 +11,7 @@ import { analyzeFiles, bindRequest, type BoundRequest, type EchoRequest } from '
 import { searchPolicy, searchPublic, validateSearch, type PublicResult } from './conversation-search.js'
 import { composeAnswer } from './conversation-answer.js'
 import { AutomaticProjectMemory } from './automatic-memory.js'
-import { taskDocumentGuards } from './assignments.js'
+import { taskChatFilesVisible, taskDocumentGuards } from './assignments.js'
 import { bm25Search } from '../kb/retrieve/recall.js'
 import { buildFtsQuery, indexableText } from '../kb/retrieve/text.js'
 import { lexicalOverlapScore } from '../models/reranker.js'
@@ -503,7 +503,7 @@ export class ProjectConversation {
     if (kind === 'task') {
       const row = this.db.prepare('SELECT title FROM project_tasks WHERE project_id=? AND id=?')
         .get(project.id, id) as { title: string } | undefined
-      if (!row) return
+      if (!row || !taskChatFilesVisible(this.db, project.id, id)) return
       const documents = taskDocumentGuards(this.db, project.id, id)
       if (documents.some(docId => !this.document(project, clearance, docId))) return
       return { ref: { kind, id, title: row.title }, text: '', documents }
@@ -513,7 +513,7 @@ export class ProjectConversation {
       WHERE d.project_id=? AND d.id=?`).get(project.id, id) as {
         content: string; documentId: string | null; messageId: string | null; taskId: string | null
       } | undefined
-    if (!row) return
+    if (!row || (row.taskId && !taskChatFilesVisible(this.db, project.id, row.taskId))) return
     const documents = this.sourceDocumentGuards(project.id, [row.messageId])
     if (row.taskId) documents.push(...taskDocumentGuards(this.db, project.id, row.taskId))
     if (row.documentId) documents.push(row.documentId)
@@ -778,6 +778,7 @@ export class ProjectConversation {
     decisions.sort((a, b) => lexicalOverlapScore(query, b.content) - lexicalOverlapScore(query, a.content))
     const confirmations: Fact[] = []
     for (const decision of decisions.slice(0, 7)) {
+      if (decision.taskId && !taskChatFilesVisible(this.db, project.id, decision.taskId)) continue
       const documents = this.sourceDocumentGuards(project.id, [decision.messageId])
       if (decision.taskId) documents.push(...taskDocumentGuards(this.db, project.id, decision.taskId))
       if (decision.documentId) documents.push(decision.documentId)
@@ -798,6 +799,7 @@ export class ProjectConversation {
     const labels: Record<string, string> = { pending: '待开始', in_progress: '进行中', blocked: '阻塞', review: '待验收', accepted: '已验收' }
     const work: Fact[] = []
     for (const task of tasks.slice(0, 7)) {
+      if (!taskChatFilesVisible(this.db, project.id, task.id)) continue
       const documents = taskDocumentGuards(this.db, project.id, task.id)
       if (documents.some(id => !this.document(project, audience, id))) continue
       work.push({ ref: { kind: 'task', id: task.id, title: task.title }, documents, taskRevision: [task.id, task.revision],
@@ -839,6 +841,7 @@ export class ProjectConversation {
       if (!row || (context.currentDocuments.includes(id) && (row.currentId !== id || row.status !== 'ready'))) return false
     }
     return this.messageRevisionsCurrent(project.id, context.messageRevisions)
+      && context.facts.every(({ref}) => (ref.kind !== 'task' && ref.kind !== 'decision') || !!this.resolveReference(project, audience, ref))
       && context.decisionRevisions.every(([id, revision]) =>
       !!this.db.prepare("SELECT 1 FROM project_decisions WHERE project_id=? AND id=? AND revision=? AND status='active'").get(project.id, id, revision))
       && context.taskRevisions.every(([id, revision]) =>

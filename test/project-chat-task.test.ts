@@ -237,3 +237,17 @@ it('independently disables new file tasks, grants, claims, downloads and starts 
   expect((await post(base+'/runs',run)).statusCode).toBe(409)
   expect((await snapshot()).runs).toHaveLength(0)
 })
+
+it('hides stale task names and rejects references after a source permission is revoked',async()=>{
+  const {message,taskId}=await setup()
+  const reference={kind:'task',id:taskId}
+  const history=async()=>(await request('reader','GET',base+'/conversation')).json().data.historyRevision
+  const before=await history()
+  expect((await receipts(message.id))[0].references).toMatchObject([reference])
+  db.prepare("UPDATE project_members SET role='viewer' WHERE project_id=? AND user_id=?").run(projectId,ids.member)
+  expect(await history()).not.toEqual(before)
+  expect((await snapshot()).tasks).toEqual([])
+  expect((await receipts(message.id))[0].references).toEqual([])
+  const reply=await request('owner','POST',base+'/conversation',{clientRequestId:randomUUID(),text:'旧任务',references:[reference]})
+  expect(reply.statusCode).toBe(403)
+})
