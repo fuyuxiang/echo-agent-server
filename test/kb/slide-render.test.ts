@@ -68,3 +68,32 @@ it('keeps chart originals and page images separate and flags conflicting numbers
     expect(result.notices.join('')).toMatch(/整页.*3、8、9/)
   } finally { render.mockRestore() }
 })
+
+it('returns actionable, redacted per-stage reasons and keeps normal document fallback', async () => {
+  const { analyzeDocument } = await import('../../src/projects/conversation-pages.js')
+  const describe = vi.fn(async () => '可见图')
+  const notices: string[] = []
+  const options = { signal, check, describe, onSlideFailure: (code: string, page?: number) => notices.push(code + ':' + (page ?? '-')) }
+  const valid = await deck()
+  await renderSlides(valid, 12, [1], options, convert)
+  await renderSlides(valid, 2, [1], options, async () => {})
+  await renderSlides(valid, 2, [1], options, async () => { throw Error('PRIVATE') })
+  await renderSlides(await deck('ppt/embeddings/book.xlsx'), 2, [1], options, convert)
+  expect(notices).toEqual(['page_count_mismatch:-', 'missing_pdf:-', 'conversion_failed:-', 'unsafe_object:-'])
+  expect(describe).not.toHaveBeenCalled()
+  const external = await deck('ppt/_rels/any.xml.rels')
+  const reply = await analyzeDocument({ name: 'review.pptx', mime: '', data: external }, { signal, check, describe, full:true })
+  expect(reply.notices.join('')).toContain('外部链接')
+  expect(reply.notices.join('')).not.toMatch(/example\.invalid|PRIVATE/)
+  expect(reply.parts.length).toBeGreaterThan(0)
+})
+
+it('keeps an available page when vision is empty or fails on another page', async () => {
+  const errors: unknown[] = []
+  const onSlideFailure = (code: string, page?: number) => errors.push([code, page])
+  const describe = vi.fn().mockResolvedValueOnce('ok').mockRejectedValueOnce(new Error('secret')).mockResolvedValueOnce('')
+  const pages = await renderSlides(await deck(), 2, [1,2], { signal, check, describe, onSlideFailure }, convert)
+  expect([...pages]).toEqual([[1,'ok']])
+  await renderSlides(await deck(), 2, [1], { signal, check, describe, onSlideFailure }, convert)
+  expect(errors).toEqual([['vision_failed',2],['vision_empty',1]])
+})
