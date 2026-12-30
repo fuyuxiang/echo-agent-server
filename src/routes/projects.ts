@@ -1,5 +1,5 @@
 import {projectSourceType,ProjectError,type Project,type Role,type ProjectServices} from '../projects/services.js'
-import {registerAssignments,assignmentFields,assignmentVisible} from '../projects/assignments.js'
+import {registerAssignments,assignmentFields,assignmentVisible,postTaskProgress} from '../projects/assignments.js'
 import {registerDeliveries,deliveryFields,publishedDelivery} from '../projects/deliveries.js'
 import {registerExecution,executionFields,claimSchema,protectChange,reserveExecution,admitExecution} from '../projects/execution.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -172,7 +172,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerDeliveries(services)
  registerExecution(services)
  route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,projectChatFiles:true,
-  ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:true,
+  ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:cfg.projectEchoDocuments,
    projectEchoVision:app.deps.vlmClient.configured?'vision':app.deps.ocrClient.configured?'ocr':'none'}),
   automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
  const cursor = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
@@ -444,9 +444,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    const result=db.prepare("UPDATE project_tasks SET assignee_id=?,status='in_progress',revision=revision+1,updated_by=?,updated_at=? WHERE id=? AND project_id=? AND revision=? AND status!='accepted'")
     .run(actor(req),actor(req),Date.now(),taskId,p.id,input.expectedRevision)
    if(!result.changes)throw new ProjectError(409,'工作项已被更新或已验收，请刷新后接手')
-   const source=db.prepare('SELECT title,source_message_id AS id FROM project_tasks WHERE id=? AND project_id=?')
-    .get(taskId,p.id) as {title:string;id:string|null}
-   if(source.id)conversation.postReference(p,source.id,'工作项已接手',{kind:'task',id:taskId,title:source.title})
+   postTaskProgress(services,p,taskId,'工作项已接手')
    event(p,actor(req),'task_claimed',taskId)
   }).immediate()
   return snapshot(project(p.id,actor(req)),actor(req))
@@ -487,20 +485,21 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     const result=db.prepare(`UPDATE project_tasks SET status=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=? AND project_id=? AND assignee_id=? AND status='in_progress'
      AND revision=(SELECT task_revision FROM project_runs WHERE id=?)`).run(input.status==='completed'?'review':'blocked',Date.now(),actor(req),input.taskId,p.id,actor(req),input.runId)
     if(result.changes){
-     const source=db.prepare('SELECT title,source_message_id AS id FROM project_tasks WHERE id=? AND project_id=?')
-      .get(input.taskId,p.id) as {title:string;id:string|null}
-     if(source.id)conversation.postReference(p,source.id,input.status==='completed'?'工作项待验收':'工作项需要处理',{kind:'task',id:input.taskId,title:source.title})
+     const completed=assignmentFields(db,p.id,input.taskId).assignmentId?'执行完成，请提交具体成果送审。':'工作项待验收'
+     const text={completed,failed:'执行失败，请核对执行记录后重试。',cancelled:'执行已取消，如需继续请重新启动。'}
+     postTaskProgress(services,p,input.taskId,text[input.status])
     }
    } else {
     if(input.status!=='running')throw new ProjectError(409,'运行尚未登记，请重试同步')
     const task=db.prepare("SELECT revision FROM project_tasks WHERE id=? AND project_id=? AND assignee_id=? AND status IN ('in_progress','review','blocked')").get(input.taskId,p.id,actor(req)) as {revision:number}|undefined
     if(!task)throw new ProjectError(409,'工作项已移交或状态改变，请刷新后执行')
-    admitExecution(services,p,actor(req),input)
+    const fileCount=admitExecution(services,p,actor(req),input)
     // Every admitted execution owns a new task revision, including a follow-up
     // by the same person. An older turn can finish after a replacement starts.
     db.prepare("UPDATE project_tasks SET status='in_progress',revision=revision+1,updated_at=?,updated_by=? WHERE id=?").run(Date.now(),actor(req),input.taskId)
     db.prepare(`INSERT INTO project_runs(id,project_id,task_id,actor_id,session_id,status,task_revision,model_id,expert_name,expert_version,created_at,updated_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(input.runId,p.id,input.taskId,actor(req),input.sessionId,'running',task.revision+1,input.modelId??null,input.expertName??null,input.expertVersion??null,Date.now(),Date.now())
+    postTaskProgress(services,p,input.taskId,fileCount?`正在执行，已接收 ${fileCount} 份群附件。`:'正在执行。')
    }
    event(p,actor(req),'run_updated',input.runId)
   }).immediate()

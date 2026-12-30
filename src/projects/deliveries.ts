@@ -8,7 +8,7 @@ import { sourceCapabilityError } from '../kb/ingest/capabilities.js'
 
 import { enqueueIngest } from '../kb/ingest/worker.js'
 import { scanDocument } from '../security/content-scanner.js'
-import { assignmentFields, assignmentVisible } from './assignments.js'
+import { assignmentFields, assignmentVisible, postTaskProgress } from './assignments.js'
 import { projectAudienceClearance } from './conversation-settings.js'
 import { assertTaskReady } from './execution.js'
 import { projectSourceType, ProjectError, type Project, type ProjectServices, type Role } from './services.js'
@@ -261,6 +261,11 @@ function commit(ctx: Context, action: Action, requestHash: string, key: string |
   const revision = task.revision + 1
   db.prepare('INSERT INTO project_delivery_requests VALUES (?,?,?,?,?,?)')
     .run(project.id,actor,action.clientRequestId,requestHash,id,revision)
+  if (action.status !== 'published') {
+    const version = action.status === 'submitted' ? (latest?.version ?? 0)+1 : latest!.version
+    const status = { submitted:'已提交，等待验收。', returned:'已退回，请修改后重新提交。', accepted:'已验收，尚未发布。' }
+    postTaskProgress(s,project,taskId,`成果 v${version} ${status[action.status]}`)
+  }
   s.event(project,actor,`delivery_${action.status}`,taskId)
   return {delivery:read(ctx,id).delivery,revision}
 }

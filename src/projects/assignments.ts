@@ -150,6 +150,14 @@ export function assertAssignmentInputs(s: ProjectServices, p: Project, taskId: s
   checkInputs(s.db,p,assignmentFields(s.db,p.id,taskId).inputResources ?? [])
 }
 
+export function postTaskProgress(s: ProjectServices, p: Project, id: string, text: string) {
+  const task = s.db.prepare('SELECT source_message_id AS source,title FROM project_tasks WHERE project_id=? AND id=?')
+    .get(p.id,id) as { source: string | null; title: string } | undefined
+  if (task?.source && assignmentVisible(s,p,id)) {
+    s.conversation.postReference(p,task.source,text,{kind:'task',id,title:task.title})
+  }
+}
+
 function roster(db: DB, projectId: string) {
   const members = db.prepare(`SELECT u.id,u.display_name AS name FROM project_members m JOIN users u ON m.user_id=u.id
     WHERE m.project_id=? AND m.role IN ('admin','collaborator') AND u.status='active' ORDER BY u.id`)

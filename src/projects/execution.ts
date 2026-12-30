@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ProjectError, type Project, type ProjectServices } from './services.js'
-import { assignmentFields, assignmentVisible, assertAssignmentInputs, chatFileInputs } from './assignments.js'
+import { assignmentFields, assignmentVisible, assertAssignmentInputs, chatFileInputs, postTaskProgress } from './assignments.js'
 import { publishedDelivery, deliveryFields } from './deliveries.js'
 import { projectAudienceClearance } from './conversation-settings.js'
 
@@ -133,6 +133,7 @@ export function registerExecution(s:S) {
       db.prepare('DELETE FROM project_execution_grants WHERE task_id=?').run(taskId)
       db.prepare('INSERT INTO project_execution_grants(task_id,project_id,actor_id,id,device_id,revision,expires_at) VALUES (?,?,?,?,?,?,?)')
         .run(taskId,p.id,user,clientRequestId,deviceId,expectedRevision,expiresAt)
+      postTaskProgress(s,p,taskId,'已授权一次，等待指定设备上线并核对任务输入。')
       s.event(p,user,'execution_authorized',taskId)
       return {id:clientRequestId,revision:expectedRevision,deviceId,expiresAt}
     }).immediate()
@@ -141,10 +142,15 @@ export function registerExecution(s:S) {
     const user=actor(req),p=project(pid(req),user,true)
     const {taskId}=z.object({taskId:uuid}).parse(req.params)
     const {grantId}=z.object({grantId:uuid}).strict().parse(req.body)
-    const result=db.prepare('DELETE FROM project_execution_grants WHERE project_id=? AND task_id=? AND actor_id=? AND id=?')
-      .run(p.id,taskId,user,grantId)
-    if(result.changes)s.event(p,user,'execution_revoked',taskId)
-    return {revoked:Boolean(result.changes)}
+    return db.transaction(()=>{
+      const result=db.prepare('DELETE FROM project_execution_grants WHERE project_id=? AND task_id=? AND actor_id=? AND id=?')
+        .run(p.id,taskId,user,grantId)
+      if(result.changes) {
+        postTaskProgress(s,p,taskId,'已取消自动启动，可手动执行或重新授权。')
+        s.event(p,user,'execution_revoked',taskId)
+      }
+      return {revoked:Boolean(result.changes)}
+    }).immediate()
   })
   // Cursor notifications contain no task bodies, filenames, private notes or tokens.
   route('GET','/api/v1/projects/:projectId/events',req=>{
@@ -226,4 +232,5 @@ export function admitExecution(s:S,p:Project,user:string,input:{taskId:string;se
   }
   s.db.prepare(`INSERT OR REPLACE INTO project_execution_claims(task_id,project_id,actor_id,session_id,task_revision,expires_at,run_id)
     VALUES (?,?,?,?,?,?,?)`).run(id,p.id,user,sessionId,task.revision+1,Date.now()+2*60*60*1000,runId)
+  return held ? fields.chatFileInputs?.length : undefined
 }

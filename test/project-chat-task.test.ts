@@ -148,3 +148,69 @@ it('requires the original manifest, live device and revision for a single automa
   expect((await request('member','POST',path+'/claim',input)).statusCode).toBe(409)
   expect((await snapshot()).runs).toHaveLength(0)
 })
+
+interface Receipt { text:string; replyTo:string; references:{kind:string;id:string}[]; attachments:unknown[] }
+async function receipts(source:string) {
+  const page = (await request('reader','GET',base+'/conversation')).json().data
+  return (page.messages as Receipt[]).filter(row => row.replyTo === source)
+}
+
+it.each(['completed','failed','cancelled'])('posts a single real execution receipt at each stage, including %s', async status => {
+  const {message,path,claim,run,file,download,taskId} = await setup()
+  const auth = {expectedRevision:1,deviceId:randomUUID(),clientRequestId:randomUUID(),chatFileInputs:claim.chatFileInputs}
+  for (let i=0;i<2;i++) expect((await request('member','POST',path+'/grant',auth)).statusCode).toBe(200)
+  expect((await snapshot()).runs).toEqual([])
+  expect((await receipts(message.id)).map(row=>row.text)).toEqual(['已创建工作项','已授权一次，等待指定设备上线并核对任务输入。'])
+  expect((await request('member','POST',path+'/claim',{...claim,deviceId:auth.deviceId,grantId:auth.clientRequestId})).statusCode).toBe(200)
+  expect((await request('member','POST',file,download)).statusCode).toBe(200)
+  for (const state of ['running','running',status,status]) {
+    const response=await request('member','POST',base+'/runs',{...run,status:state,summary:'PRIVATE_RUN'})
+    expect(response.statusCode,response.body).toBe(200)
+  }
+  const replies = await receipts(message.id)
+  expect(replies.map(row=>row.text)).toEqual(['已创建工作项','已授权一次，等待指定设备上线并核对任务输入。','工作项已接手',
+    '正在执行，已接收 1 份群附件。',status==='completed'?'执行完成，请提交具体成果送审。':
+    status==='failed'?'执行失败，请核对执行记录后重试。':'执行已取消，如需继续请重新启动。'])
+  for (const row of replies) expect(row).toMatchObject({references:[{kind:'task',id:taskId}],attachments:[]})
+  expect(JSON.stringify(replies)).not.toMatch(/PRIVATE_RUN|REPORT_INPUT|报告.txt/)
+  expect((await snapshot()).assets).toEqual([])
+})
+
+it('reports cancelled standby once without claiming the device', async () => {
+  const {message,path,claim} = await setup()
+  const auth = {expectedRevision:1,deviceId:randomUUID(),clientRequestId:randomUUID(),chatFileInputs:claim.chatFileInputs}
+  expect((await request('member','POST',path+'/grant',auth)).statusCode).toBe(200)
+  for (let i=0;i<2;i++) expect((await request('member','DELETE',path+'/grant',{grantId:auth.clientRequestId})).statusCode).toBe(200)
+  expect((await receipts(message.id)).map(row=>row.text)).toEqual(['已创建工作项','已授权一次，等待指定设备上线并核对任务输入。','已取消自动启动，可手动执行或重新授权。'])
+  expect((await snapshot()).runs).toEqual([])
+})
+
+async function submit(path:string,expectedRevision:number) {
+  const boundary=randomUUID()
+  const payload=Object.entries({clientRequestId:randomUUID(),expectedRevision,note:'PRIVATE_SUBMIT'})
+    .map(([key,value])=>`--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`).join('')+
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="draft.txt"\r\nContent-Type: text/plain\r\n\r\nREPORT_BODY\r\n--${boundary}--\r\n`
+  const response=await app.inject({method:'POST',url:path+'/deliveries',
+    headers:{authorization:'Bearer '+tokens.member,'content-type':'multipart/form-data; boundary='+boundary},payload:Buffer.from(payload)})
+  expect(response.statusCode,response.body).toBe(200)
+  return response.json().data
+}
+
+it('links only review status and version to the original request, never draft names or comments', async () => {
+  const {message,path} = await setup()
+  let expectedRevision=1
+  for (const decision of ['returned','accepted']) {
+    const prior=await submit(path,expectedRevision)
+    const review={clientRequestId:randomUUID(),expectedRevision:prior.revision,decision,note:'PRIVATE_NOTE'}
+    for(let i=0;i<2;i++) {
+      const result=await request('owner','POST',path+'/deliveries/'+prior.delivery.id+'/reviews',review)
+      expect(result.statusCode,result.body).toBe(200)
+      expectedRevision=result.json().data.revision
+    }
+  }
+  const replies=await receipts(message.id)
+  expect(replies.map(row=>row.text)).toEqual(['已创建工作项','成果 v1 已提交，等待验收。','成果 v1 已退回，请修改后重新提交。',
+    '成果 v2 已提交，等待验收。','成果 v2 已验收，尚未发布。'])
+  expect(JSON.stringify(replies)).not.toMatch(/draft.txt|PRIVATE_|REPORT_BODY/)
+  expect((await snapshot()).assets).toEqual([])
+})
