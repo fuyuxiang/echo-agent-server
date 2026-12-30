@@ -152,6 +152,7 @@ function selected(s: ProjectServices, p: Project, user: string, sources: SourceR
     if (!message || message.id !== source.id || message.withdrawn) throw new ProjectError(409, '所选消息已撤回或不可访问')
     if (message.attachments.length !== JSON.parse(row.attachments).length) throw new ProjectError(403, '所选资料已不可访问')
     return { id: message.id, revision: message.revision, text: message.text, author: message.author, mentionIds: message.mentions,
+      attachmentAnalysis: message.attachmentAnalysis,
       attachments: message.attachments, references: message.references.filter(r => r.kind === 'document') }
   })
 }
@@ -180,8 +181,12 @@ function validateGraph(rows: GraphItem[]) {
 }
 
 function planContext(s: ProjectServices, p: Project, user: string, sources: SourceRef[]) {
+  const messages = selected(s,p,user,sources)
+  if (messages.length > 1 && messages.some(message => message.attachmentAnalysis)) {
+    throw new ProjectError(409, '请单独选择需要提取任务的附件分析回复')
+  }
   return {
-    ...roster(s.db,p.id), messages: selected(s,p,user,sources),
+    ...roster(s.db,p.id), messages,
     model: readProjectSettings(s.db,p.id), gateway: gatewaySettings(s.db).revision, revision: p.revision
   }
 }

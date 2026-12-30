@@ -6,6 +6,8 @@ import { loadAccessContext } from '../auth/scopes.js'
 import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import { callStructuredChat } from '../models/structured-chat.js'
 import { resolveChatConfig } from '../models/chat-config.js'
+import { analyzeFiles, bindRequest, type BoundRequest, type EchoRequest } from './conversation-analysis.js'
+import { composeAnswer } from './conversation-answer.js'
 import { AutomaticProjectMemory } from './automatic-memory.js'
 import { taskDocumentGuards } from './assignments.js'
 import { bm25Search } from '../kb/retrieve/recall.js'
@@ -44,11 +46,13 @@ type MessageRow = {
   authorVersion: number | null; text: string; requestHash: string | null; replyTo: string | null
   rootId: string; mentionIds: string; attachments: string; references: string; guards: string; messageGuards: string
   createdAt: number; revision: number; editedAt: number | null; withdrawnAt: number | null
+  attachmentAnalysis: number
 }
 type MessageVisibility = Pick<MessageRow, 'guards' | 'messageGuards' | 'withdrawnAt'>
 type ReadCursors = { lastReadSequence: number; latestSequence: number }
 type SendInput = {
   clientRequestId: string; text: string; mentionIds: string[]; replyTo?: string
+  echoRequest?: EchoRequest
   attachmentIds?: string[]; references?: Array<Pick<ProjectChatReference, 'kind' | 'id'>>
   files?: { name: string; mime: string; data: Buffer }[]
 }
@@ -66,7 +70,7 @@ type Context = {
   facts: Fact[]; guards: string[]; currentDocuments: string[]; explicitDocuments: Set<string>
   decisionRevisions: Revision[]; taskRevisions: Revision[]; messageRevisions: Revision[]
 }
-type Member = { id: string; name: string; role: 'admin' | 'collaborator' | 'viewer'; clearance: number }
+type Member = { id: string; name: string; role: 'admin' | 'collaborator' | 'viewer'; clearance: number; joinedAt: number }
 type DocumentRow = Attachment & { scopeId: string; sensitivity: number; status: string; currentId: string | null }
 
 type ModelPolicy = { modelId: string | null; revision: number; gatewayRevision: number }
@@ -74,7 +78,8 @@ type ModelPolicy = { modelId: string | null; revision: number; gatewayRevision: 
 const messageFields = `m.sequence,m.id,m.author_id AS authorId,m.author_name AS authorName,m.author_kind AS authorKind,m.author_version AS authorVersion,
  m.text,m.request_hash AS requestHash,m.reply_to AS replyTo,m.root_id AS rootId,m.mention_ids_json AS mentionIds,
  m.attachments_json AS attachments,m.references_json AS "references",m.document_guards_json AS guards,
- m.message_guards_json AS messageGuards,m.created_at AS createdAt,m.revision,m.edited_at AS editedAt,m.withdrawn_at AS withdrawnAt`
+ m.message_guards_json AS messageGuards,m.created_at AS createdAt,m.revision,m.edited_at AS editedAt,m.withdrawn_at AS withdrawnAt,
+ (m.author_kind='echo' AND EXISTS(SELECT 1 FROM project_echo_inputs e WHERE e.message_id=m.reply_to AND e.file_count>0)) AS attachmentAnalysis`
 
 export class ProjectChatFault extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -84,6 +89,7 @@ export class ProjectChatFault extends Error {
 export class ProjectConversation {
   private timer?: ReturnType<typeof setInterval>
   private current?: Promise<void>
+  private filePass?: Promise<void>
   private readonly stopSignal = new AbortController()
 
   readonly automaticMemory: AutomaticProjectMemory
@@ -102,13 +108,18 @@ export class ProjectConversation {
   async stop(): Promise<void> {
     clearInterval(this.timer)
     this.stopSignal.abort()
-    await Promise.all([this.current, this.automaticMemory.stop()])
+    await Promise.all([this.current, this.filePass, this.automaticMemory.stop()])
   }
 
   wake(): void {
     this.automaticMemory.wake()
-    if (this.current || this.stopSignal.signal.aborted) return
-    this.current = this.processNext().catch(() => {
+    if (this.stopSignal.signal.aborted) return
+    // A document or stalled vision endpoint must not hold up ordinary text replies.
+    if (!this.filePass && this.app.deps.cfg.projectEchoAnalysis) this.filePass = this.processNext(true).catch(() => {
+      this.app.log.warn('Project attachment worker could not finish the current pass')
+    }).finally(() => { this.filePass = undefined })
+    if (this.current) return
+    this.current = this.processNext(false).catch(() => {
       this.app.log.warn('Project conversation worker could not finish the current pass')
     }).finally(() => { this.current = undefined })
   }
@@ -116,10 +127,14 @@ export class ProjectConversation {
   list(project: Project, cursor: { before?: number; after?: number; limit?: number }, userId: string) {
     const limit = cursor.limit ?? PAGE_SIZE
     const ascending = cursor.after !== undefined
-    const rows = this.db.prepare(`SELECT ${messageFields} FROM project_chat_messages m
+    const rows = this.db.prepare(`SELECT ${messageFields},
+      (m.author_id=? AND m.withdrawn_at IS NULL AND EXISTS(
+         SELECT 1 FROM project_echo_inputs e JOIN project_chat_jobs j ON j.source_message_id=e.message_id
+          WHERE e.message_id=m.id AND j.target_id='echo' AND j.status='cancelled'
+      )) AS echoCancelled FROM project_chat_messages m
       WHERE m.project_id=? AND m.sequence ${ascending ? '>' : '<'} ?
       ORDER BY m.sequence ${ascending ? 'ASC' : 'DESC'} LIMIT ?`)
-      .all(project.id, cursor.after ?? cursor.before ?? Number.MAX_SAFE_INTEGER, limit + 1) as MessageRow[]
+      .all(userId, project.id, cursor.after ?? cursor.before ?? Number.MAX_SAFE_INTEGER, limit + 1) as (MessageRow & { echoCancelled: number })[]
     const page = ascending ? rows.slice(0, limit) : rows.slice(0, limit).reverse()
     const oldest = page[0]?.sequence ?? cursor.before ?? cursor.after ?? 0
     const audience = this.clearance(project.id)
@@ -130,7 +145,7 @@ export class ProjectConversation {
       .all(project.id, project.id) as Array<{ messageId: string; count: number }>
     return {
       ...this.readState(project, userId),
-      messages: page.map(row => this.present(project, audience, row, files)),
+      messages: page.map(row => ({ ...this.present(project, audience, row, files), echoCancelled: row.echoCancelled ? true : undefined })),
       experts: this.experts(project.id).map(({ id, name, role, mode, revision }) => ({ id, name, role, mode, revision })),
       pendingReplies: (this.db.prepare(`SELECT count(*) AS n FROM project_chat_jobs WHERE project_id=?
         AND status IN ('queued','running')`).get(project.id) as { n: number }).n,
@@ -260,6 +275,10 @@ export class ProjectConversation {
         const insert = this.db.prepare('INSERT INTO project_chat_files(id,message_id,position,name,mime,data) VALUES (?,?,?,?,?,?)')
         input.files.forEach(({ name, mime, data }, position) => insert.run(randomUUID(), message.id, position, name, mime, data))
       }
+      if (input.echoRequest) {
+        bindRequest(this.db, input.echoRequest, message, origin,
+          readProjectSettings(this.db, project.id).revision, gatewaySettings(this.db).revision, member)
+      }
       for (const target of experts) {
         if (mentions.includes(target.id)) this.enqueue(project.id, message, userId, target.id, target.revision, 'mention')
       }
@@ -343,6 +362,7 @@ export class ProjectConversation {
         .run(id, current.revision, current.text, userId, now)
       this.db.prepare(`UPDATE project_chat_messages SET text=?,revision=revision+1,edited_at=?,withdrawn_at=?
         WHERE project_id=? AND id=?`).run(text ?? '', now, retract ? now : null, project.id, id)
+      this.db.prepare('DELETE FROM project_echo_inputs WHERE message_id=?').run(id)
       if (retract) {
         this.db.prepare('DELETE FROM project_chat_files WHERE message_id=?').run(id)
         this.db.prepare('DELETE FROM project_chat_fts WHERE rowid=?').run(current.sequence)
@@ -380,7 +400,7 @@ export class ProjectConversation {
   }
 
   private members(projectId: string): Member[] {
-    return this.db.prepare(`SELECT u.id,u.display_name AS name,m.role,u.clearance FROM project_members m
+    return this.db.prepare(`SELECT u.id,u.display_name AS name,m.role,u.clearance,m.joined_at AS joinedAt FROM project_members m
       JOIN users u ON u.id=m.user_id AND u.status='active' WHERE m.project_id=?`).all(projectId) as Member[]
   }
 
@@ -506,6 +526,7 @@ export class ProjectConversation {
       createdAt: row.createdAt, revision: row.revision, editedAt: row.editedAt ?? undefined, withdrawn: row.withdrawnAt !== null,
       replyTo: row.replyTo ?? undefined, authorVersion: row.authorVersion ?? undefined,
       legacy: row.authorKind === 'human' && row.requestHash === null,
+      attachmentAnalysis: visible && row.attachmentAnalysis ? true : undefined,
       mentions: visible ? JSON.parse(row.mentionIds) as string[] : [],
       files: visible ? files.get(row.id) : undefined,
       references: visible ? (JSON.parse(row.references) as ProjectChatReference[]).filter(ref => this.resolveReference(project, audience, ref)) : [],
@@ -539,18 +560,20 @@ export class ProjectConversation {
       .run(randomUUID(), projectId, source.id, user, source.rootId, target, revision, trigger, now, now)
   }
 
-  private claim(): Job | undefined {
+  private claim(files: boolean): Job | undefined {
     return this.db.transaction(() => {
       const now = Date.now(), leaseId = randomUUID()
       this.db.prepare("UPDATE project_chat_jobs SET status='failed',updated_at=? WHERE status='running' AND lease_until<=?").run(now, now)
       return this.db.prepare(`UPDATE project_chat_jobs SET status='running',lease_id=?,lease_until=?,updated_at=? WHERE id=(
-        SELECT j.id FROM project_chat_jobs j WHERE j.status='queued' AND
+        SELECT j.id FROM project_chat_jobs j WHERE j.status='queued'
+          AND (?=0 OR (j.target_id='echo' AND EXISTS(SELECT 1 FROM project_echo_inputs e
+            WHERE e.message_id=j.source_message_id AND e.file_count>0))=?) AND
         (j.trigger_kind<>'route' OR NOT EXISTS (SELECT 1 FROM project_chat_jobs a WHERE a.source_message_id=j.source_message_id
             AND a.trigger_kind='mention' AND a.status IN ('queued','running')))
         ORDER BY CASE j.trigger_kind WHEN 'mention' THEN 0 WHEN 'proactive' THEN 1 ELSE 2 END,j.created_at,j.id LIMIT 1)
         RETURNING id,project_id AS projectId,source_message_id AS sourceId,triggering_user_id AS triggeringUserId,root_id AS rootId,
         target_id AS targetId,target_revision AS targetRevision,trigger_kind AS "trigger",lease_id AS leaseId`)
-        .get(leaseId, now + LEASE_MS, now) as Job | undefined
+        .get(leaseId, now + LEASE_MS, now, Number(this.app.deps.cfg.projectEchoAnalysis), Number(files)) as Job | undefined
     }).immediate()
   }
 
@@ -577,8 +600,8 @@ export class ProjectConversation {
     return { project, source, audience, expert }
   }
 
-  private async processNext(): Promise<void> {
-    const job = this.claim()
+  private async processNext(files: boolean): Promise<void> {
+    const job = this.claim(files)
     if (!job) return
     const cfg = this.app.deps.cfg
     await usageContext.run({ db: this.db, cfg, taskId: job.id, source: 'project_conversation', userId: job.triggeringUserId }, async () => {
@@ -586,6 +609,14 @@ export class ProjectConversation {
         const live = this.live(job)
         if (!live) return this.changeJob(job, 'cancelled')
         const policy = { ...readProjectSettings(this.db, job.projectId), gatewayRevision: gatewaySettings(this.db).revision }
+        if (job.targetId === ECHO) {
+          const row = this.db.prepare('SELECT request_json AS request,revision FROM project_echo_inputs WHERE message_id=?')
+            .get(live.source.id) as { request: string; revision: number } | undefined
+          if (row) {
+            if (!cfg.projectEchoAnalysis || row.revision !== live.source.revision) return this.changeJob(job, 'cancelled')
+            return await this.analyze(job, live.project, live.source, policy, JSON.parse(row.request) as BoundRequest)
+          }
+        }
         if (policy.modelId && !resolveChatConfig(this.db, cfg, policy.modelId).configured) {
           return this.changeJob(job, job.trigger === 'route' ? 'completed' : 'failed')
         }
@@ -685,6 +716,9 @@ export class ProjectConversation {
     }
     for (const row of [source, ...history]) {
       if (selected.has(row.id) || !row.text.trim() || !this.messageVisible(project, audience, row)) continue
+      // A visible analysis in the thread is not a grant to reuse its contents
+      // in a later answer, expert prompt or long-lived expert memory.
+      if (row.attachmentAnalysis) continue
       selected.add(row.id)
       facts.push({ ref: { kind: 'message', id: row.id, title: row.authorName + ' 的项目消息' },
         text: `${row.authorName}（${row.authorKind}，${new Date(row.createdAt).toISOString()}）：${row.text.slice(0, 1100)}`,
@@ -767,6 +801,98 @@ export class ProjectConversation {
       !!this.db.prepare("SELECT 1 FROM project_decisions WHERE project_id=? AND id=? AND revision=? AND status='active'").get(project.id, id, revision))
       && context.taskRevisions.every(([id, revision]) =>
         !!this.db.prepare('SELECT 1 FROM project_tasks WHERE project_id=? AND id=? AND revision=?').get(project.id, id, revision))
+  }
+
+  private async analyze(job: Job, project: Project, source: MessageRow, policy: ModelPolicy, request: BoundRequest) {
+    const deps = this.app.deps
+    if (request.policyRevision !== policy.revision || request.gatewayRevision !== policy.gatewayRevision) {
+      return this.changeJob(job, 'cancelled')
+    }
+    const revisions = new Map<string, number>()
+    const guards = new Set<string>()
+    const parent = source.replyTo ? this.getMessage(project.id, source.replyTo) : undefined
+    if (parent?.revision !== request.replyRevision || (parent && !this.messageVisible(project, this.clearance(project.id), parent))) {
+      return this.changeJob(job, 'cancelled')
+    }
+    for (const row of parent ? [source, parent] : [source]) {
+      revisions.set(row.id, row.revision)
+      for (const [key, revision] of JSON.parse(row.messageGuards) as Revision[]) revisions.set(key, revision)
+      for (const doc of JSON.parse(row.guards) as string[]) guards.add(doc)
+    }
+    for (const input of request.inputs) {
+      const row = input.messageId === source.id ? source : parent
+      if (!row || row.id !== input.messageId || row.authorId !== job.triggeringUserId || row.revision !== input.revision) {
+        return this.changeJob(job, 'cancelled')
+      }
+    }
+
+    let context: Context | undefined
+    const controller = new AbortController()
+    const signal = AbortSignal.any([this.stopSignal.signal, controller.signal, AbortSignal.timeout(270_000)])
+    const current = () => {
+      const live = this.live(job)
+      return live && !signal.aborted && deps.cfg.projectEchoAnalysis && this.modelPolicyCurrent(project.id, policy)
+        && this.db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role=? AND joined_at=?')
+          .get(project.id, job.triggeringUserId, request.role, request.joinedAt)
+        && this.allowedDocuments(project, live.audience, [...guards])
+        && this.messageRevisionsCurrent(project.id, [...revisions])
+        && (!context || this.contextCurrent(project, live.audience, context))
+    }
+    const check = () => {
+      if (!current()) controller.abort()
+      signal.throwIfAborted()
+    }
+    // Recheck during slow remote calls, not only when the asynchronous job commits.
+    const monitor = setInterval(() => {
+      try { if (!current()) controller.abort() } catch { controller.abort() }
+    }, 750)
+    try {
+      check()
+      const enabled = resolveChatConfig(this.db, deps.cfg, policy.modelId).configured
+      const excluded = !request.inputs.length && this.db.prepare(
+        'SELECT 1 FROM project_chat_files WHERE message_id IN (?,?) LIMIT 1'
+      ).get(source.id, source.replyTo)
+      if (!enabled && !policy.modelId && !request.inputs.length && !excluded) {
+        // Preserve the existing deterministic project excerpts on text-only installations.
+        return await this.answer(job, { project, source, audience: this.clearance(project.id) }, policy)
+      }
+      const { observations, notices } = await analyzeFiles(deps, enabled ? request.inputs : [], input => {
+        const file = this.db.prepare('SELECT name,mime,data FROM project_chat_files WHERE id=? AND message_id=?')
+          .get(input.fileId, input.messageId) as { name: string; mime: string; data: Buffer } | undefined
+        if (!file) throw new Error('附件已失效')
+        return file
+      }, AbortSignal.any([signal, AbortSignal.timeout(120_000)]), check)
+      check()
+      const question = source.text.replace(/^@echo[，,：: ]*/i, '').trim().slice(0, 4000)
+      if (excluded) notices.push('本轮没有选中群附件，未读取文件内容。')
+      if (!enabled) notices.push('项目对话模型未配置或已停用，本轮未分析附件。')
+      const asksAboutFile = !question || /截图|图[片中里]|附件|文件|文稿|文档|PPT|PDF/i.test(question)
+      const missing = !observations.length && (request.inputs.length > 0 || (excluded && asksAboutFile))
+      const result = !enabled || missing ? { text: notices.join('\n'), references: [] } : await composeAnswer(deps, {
+        question: question || '请说明本轮提供的附件内容、关键信息与未读部分。',
+        full: request.coverage === 'full' || /逐页|全文|全部页面/.test(question),
+        linked: source.attachments !== '[]' || source.references !== '[]' || Boolean(parent?.text.trim() && !request.inputs.length),
+        observations, notices, modelId: policy.modelId, signal, check,
+        facts: async () => {
+          context = await this.context(project, source, this.clearance(project.id), job.triggeringUserId)
+          check()
+          for (const doc of context.guards) guards.add(doc)
+          for (const [id, revision] of context.messageRevisions) revisions.set(id, revision)
+          return context.facts.filter(f => f.ref.id !== source.id)
+        }
+      })
+      this.db.transaction(() => {
+        check()
+        this.insert(project.id, { authorId: ECHO, authorName: 'Echo', authorKind: 'echo', text: result.text,
+          reply: source, references: result.references.slice(0, REFERENCE_LIMIT), guards: [...guards], messageRevisions: [...revisions] })
+        this.changeJob(job, 'completed')
+      }).immediate()
+    } catch (error) {
+      if (controller.signal.aborted) return this.changeJob(job, 'cancelled')
+      throw error
+    } finally {
+      clearInterval(monitor)
+    }
   }
 
   private async answer(job: Job, live: { project: Project; source: MessageRow; audience: number; expert?: Expert }, policy: ModelPolicy): Promise<void> {

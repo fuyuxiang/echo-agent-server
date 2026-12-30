@@ -1,4 +1,4 @@
-import { meteredFetch, settings, usageContext } from '../gateway/usage.js'
+import { meteredFetch, QuotaError, settings, usageContext } from '../gateway/usage.js'
 import { z } from 'zod'
 import type { Config } from '../config.js'
 import type { DB } from '../db/index.js'
@@ -11,6 +11,7 @@ export interface StructuredChatRequest<T> {
   signal?: AbortSignal
   timeoutMs?: number
   projectModelId?: string | null
+  onFailure?: (reason: 'quota' | 'timeout') => void
 }
 
 /**
@@ -55,7 +56,11 @@ export async function callStructuredChat<T>(
         ]
       })
     }, {source:usageContext.getStore()?.source === 'project_conversation' ? 'project_conversation' : 'knowledge_reasoning',model:chat.model})
-    if (!response.ok) {await response.body?.cancel();return null}
+    if (!response.ok) {
+      if (response.status === 429) request.onFailure?.('quota')
+      await response.body?.cancel()
+      return null
+    }
     const json = await response.json() as {
       choices?: Array<{ message?: { content?: string | null } }>
     }
@@ -68,6 +73,8 @@ export async function callStructuredChat<T>(
   } catch (error) {
     // 客户端取消必须继续向上传播，路由据此停止检索、生成和质量事件写入。
     if (request.signal?.aborted) throw error
+    if (error instanceof QuotaError) request.onFailure?.('quota')
+    else if (ctrl.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) request.onFailure?.('timeout')
     return null
   } finally {
     clearTimeout(timer)

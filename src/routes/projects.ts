@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { ProjectConversation, ProjectChatFault } from '../projects/conversation.js'
+import { echoRequest } from '../projects/conversation-analysis.js'
 import { chatFileInput, scanChatFiles } from '../projects/conversation-files.js'
 import { ProjectModelId } from '../config.js'
 import { resolveChatConfig } from '../models/chat-config.js'
@@ -170,7 +171,10 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)
- route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,projectChatFiles:true,automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
+ route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow,projectConversation:true,projectChatFiles:true,
+  ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:true,
+   projectEchoVision:app.deps.vlmClient.configured?'vision':app.deps.ocrClient.configured?'ocr':'none'}),
+  automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
  const cursor = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
  const conversationPath = '/api/v1/projects/:projectId/conversation'
  route('GET',conversationPath,req=>{
@@ -203,9 +207,14 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    clientRequestId:z.string().uuid(),text:z.string().trim().max(8000),
    mentionIds:z.array(z.union([z.literal('echo'),z.string().uuid()])).max(64).default([]),
    replyTo:z.string().uuid().optional(),attachmentIds:z.array(z.string().uuid()).max(12).optional(),
+   echoRequest:echoRequest.optional(),
    files:z.array(chatFileInput).max(10).optional(),
    references:z.array(z.object({kind:z.enum(['message','document','task','decision']),id:z.string().uuid(),title:z.string().max(500).optional()}).strict()).max(20).optional()
   }).strict().refine(v=>Boolean(v.text||v.attachmentIds?.length||v.files?.length||v.references?.length)).parse(req.body)
+  if(message.echoRequest){
+   if(!cfg.projectEchoAnalysis)throw new ProjectError(409,'项目附件分析未开启，请刷新后确认发送范围')
+   if(!message.mentionIds.includes('echo'))throw new ProjectError(400,'请明确提及 Echo 后再选择分析内容')
+  }
   if(!files?.length)return conversation.send(current,userId,message)
   if(files.length+(message.attachmentIds?.length??0)>10)throw new ProjectError(400,'每条消息最多添加 10 个附件')
   const uploads=await scanChatFiles(files,cfg)

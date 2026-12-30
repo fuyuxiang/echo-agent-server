@@ -69,6 +69,25 @@ afterAll(async()=> {
   rmSync(dir,{recursive:true,force:true})
 })
 
+it('isolates equal project names and honors the same member’s different project roles',async()=>{
+  const sameName = () => request('owner','POST','',{name:'123'}).then(r=>r.json().data.id)
+  const a = await sameName(), b = await sameName()
+  for (const [project,role] of [[a,'viewer'],[b,'collaborator']]) {
+    expect((await request('owner','POST','/'+project+'/members',{username:'colleague',role})).statusCode).toBe(200)
+  }
+  chat.mockImplementation(async (_db,_cfg,req)=>({actions:[fact(JSON.parse(req.user).text)]}))
+  await send(first,'owner',a)
+  await flush()
+  expect((await request('colleague','POST','/'+a+'/conversation',{clientRequestId:randomUUID(),text:second})).statusCode).toBe(403)
+  await send(second,'owner',b)
+  await flush()
+  expect(JSON.parse(chat.mock.calls.at(-1)![2].user).existing).toEqual([])
+  for (const [project,content] of [[a,first],[b,second]]) {
+    const response = await request('colleague','GET','/'+project)
+    expect(response.json().data.automaticMemories).toMatchObject([{content}])
+  }
+})
+
 it('learns in the background, scopes public evidence by project, keeps versions and supports retirement',async()=>{
   const contexts: unknown[]=[]
   chat.mockImplementation(async (_db,_cfg,req)=>{

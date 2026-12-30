@@ -16,6 +16,18 @@ Echo Agent 企业组织记忆服务端。仓库包含 Fastify API、SQLite 数�
 
 目录接口：`POST /api/v1/document-folders/import` 接收 `scopeId`、可选 `parentFolderId` 和相对目录 `paths`；文档提交额外接收可选 `folderId`。`GET /api/v1/knowledge/library?resource=documents&folderId=root` 返回目录优先的统一分页，以及 `supportsFolders`、`folders`、`breadcrumbs`、`documentTotal`、`folderTotal`。省略 `folderId` 继续返回旧版平铺列表；搜索结果带 `folderId`、`folderPath`。同内容在不同目录或不同文件名下保留独立入口，同目录同名同内容跳过重复，同名不同内容返回 409 并提示上传新版本。数据库迁移 014 只为历史文档增加空目录归属，不拆解旧标题或改写原有文档与版本。
 
+## 项目群 Echo 分析
+
+升级时先备份数据库并应用 `034_project_echo_inputs.sql`。默认关闭，设置 `ECHO_PROJECT_ANALYSIS=true` 后重启服务。在已登录的 `GET /api/v1/projects/capabilities` 响应核对 `projectEchoAnalysis`、`projectEchoRevision`、`projectEchoDocuments` 和 `projectEchoVision`。项目对话需要可用的组织聊天模型。识图走组织的视觉服务或已开启图片理解的主模型，只有 OCR 时仅提取可辨文字。客户端展示的个人模型选择不能决定群内识图能力。
+
+新版客户端在提及 Echo 时随消息提交可选 `echoRequest`。其中 `gatewayRevision` 取本次看到的 `projectEchoRevision`，模型配置变更时返回 409，需刷新后重新确认。未带请求的旧客户端保持原有行为。只有明确选择的本次上传或本人直接引用且仍可见的文件才用于分析。成员身份、邀请、项目策略、模型配置和消息版本在处理期间重复检查。只分享文件不会启动分析，分析结果向群内公开，不自动入库。一般建议与项目事实分开，事实仍走证据审查。
+
+群文件每条新上传合计最多 5 MiB。每轮最多选择 10 项，文件处理时间上限 120 秒，最多 12 次图片识别、24,000 字。PPTX 在前 200 张幻灯片中按可见页顺序提取结构和部分内嵌图，跳过隐藏页与备注，暂不还原整页布局。PDF 最多读取前 100 页文字和前 12 页图像。支持 DOCX、XLSX、CSV、TXT 和 MD，未覆盖内容见回复提示。临时文件不进入知识库摄取队列。使用独立视觉服务时需实际核对其图片描述质量，GIF 首帧转换依赖 ffmpeg。
+
+安全扫描限制群 Office 文件解压后最多 32 MiB 和 2,000 个条目，包括旧客户端和普通分享。其他上传的 Office 文档按服务端上传上限和 10,000 个条目检查。Skill 工作簿沿用原有独立限制。
+
+回退时关闭开关并重启。新客户端需刷新能力，未处理的新协议请求不会自动改用旧权限。现有文件及已生成的群回复仍按消息可见性提供，无需删除迁移表。旧版程序缺少附件分析回复的自动引用过滤，优先采用新版关闭开关的方式回退。使用 `node node_modules/vitest/vitest.mjs run test/project-*.test.ts test/kb/pptx-coverage.test.ts test/content-scanner.test.ts` 在临时数据库和模型替身上复核。
+
 ## Agentic RAG 问答闭环
 
 `POST /api/v1/knowledge/ask` 的 `auto` / `deep` 模式使用受约束的 Agentic 工作流：模型先以 JSON 规划必要事实和子查询，服务端在权限范围内执行混合检索；证据审查器发现缺口后最多补检 3 轮、总计 8 个查询。跨查询结果再次用 RRF 融合，并受全局文档多样性和 10k token 证据预算约束。显式 `fast` 保持单轮低延迟路径。

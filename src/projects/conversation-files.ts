@@ -1,7 +1,7 @@
 import { extname } from 'node:path'
 import { z } from 'zod'
 import type { Config } from '../config.js'
-import { scanDocument } from '../security/content-scanner.js'
+import { CHAT_OFFICE_LIMIT, scanDocument } from '../security/content-scanner.js'
 import { ProjectError } from './services.js'
 
 const types: Record<string, string> = {
@@ -31,7 +31,10 @@ export async function scanChatFiles(files: z.infer<typeof chatFileInput>[], cfg:
   })
   for (const { name, mime, data } of uploads) {
     const type = mime.startsWith('image/') ? 'image' : mime === 'text/csv' ? 'txt' : extname(name).slice(1).toLowerCase()
-    const result = await scanDocument(data, type, cfg)
+    const result = await scanDocument(data, type, cfg, 'chat')
+    if (result.findings.some(finding => finding.code === 'OFFICE_SCAN_LIMIT')) {
+      throw new ProjectError(413, `群 Office 文件解压后最多 ${CHAT_OFFICE_LIMIT.bytes / 1024 / 1024} MiB、${CHAT_OFFICE_LIMIT.parts} 项，请拆分文件再发送`)
+    }
     if (result.status !== 'passed' || (type === 'image' && result.detectedMime !== mime)) {
       throw new ProjectError(422, '群文件内容与类型不符或未通过安全扫描')
     }

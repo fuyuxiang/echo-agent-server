@@ -13,6 +13,8 @@ import { ensureOrgScope } from '../src/server.js'
 import { drain } from '../src/kb/ingest/worker.js'
 import { callStructuredChat } from '../src/models/structured-chat.js'
 import { lexicalOverlapScore } from '../src/models/reranker.js'
+import { presentation } from './fixtures/project-presentation.js'
+import { QuotaError } from '../src/gateway/usage.js'
 
 vi.mock('../src/models/structured-chat.js', () => ({ callStructuredChat: vi.fn() }))
 
@@ -585,5 +587,311 @@ describe('shared project conversation through authenticated routes', () => {
     expect((await common()).json().data.scopeIds).toEqual([other.scopeId])
     const fallback = await request('colleague', 'POST', '/api/v1/projects/' + p.id + '/ask', { question, contextOnly: true })
     expect(fallback.json().data.answer).not.toContain(secret)
+  })
+})
+
+describe('opt-in Echo answers', () => {
+  const image = {name: '截图.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='}
+  const uploadInput = {source: 'upload', index: 0}
+  const draft = (inputs: unknown[] = [uploadInput]) => ({
+    clientRequestId: randomUUID(), text: '@Echo 这几个模型哪个适合写代码？', mentionIds: ['echo'],
+    echoRequest: {version: 1, gatewayRevision: 1, intent: 'auto', inputs, coverage: 'question', publicSearch: 'off'}
+  })
+  async function answer(path: string, replyTo: string) {
+    return vi.waitFor(async () => {
+      const rows = (await request('owner', 'GET', path)).json().data.messages
+      const result = rows.find((m: any) => m.replyTo === replyTo && m.author.kind === 'echo')
+      expect(result).toBeDefined()
+      return result
+    }, { timeout: 5000 })
+  }
+  beforeEach(() => { app.deps.cfg.projectEchoAnalysis = true })
+
+  it('rejects consent from a stale vision gateway before saving new messages', async () => {
+    const path = conversation((await project()).id)
+    const caps = (await request('owner','GET','/api/v1/projects/capabilities')).json().data
+    expect(caps.projectEchoRevision).toBe(1)
+    db.prepare("UPDATE gateway_settings SET revision=revision+1 WHERE id='default'").run()
+    const sent = await request('owner','POST',path,{...draft(),files:[image]})
+    expect(sent.statusCode).toBe(409)
+    expect((await request('owner','GET',path)).json().data.messages).toEqual([])
+  })
+
+  it('keeps a group upload private from vision until selected for Echo, then answers exactly once', async () => {
+    const p = await project('123'), path = conversation(p.id)
+    const caption = vi.fn(async () => '候选名称 VISION_123_ONLY')
+    app.deps.vlmClient = {configured:true, model:'test', caption}
+    vi.mocked(callStructuredChat).mockResolvedValue({mode:'general', answer:'建议使用同一个仓库做对照测试。'})
+    const caps = (await request('owner','GET','/api/v1/projects/capabilities')).json().data
+    expect(caps).toMatchObject({projectEchoAnalysis:true, projectEchoVision:'vision', projectEchoDocuments:true})
+    const shared = {clientRequestId:randomUUID(), text:'仅分享',files:[image]}
+    expect((await request('owner','POST',path,shared)).statusCode).toBe(200)
+    const body = {...draft(), files:[image, {name:'未勾选.txt',mime:'text/plain',base64:Buffer.from('DO_NOT_INCLUDE').toString('base64')}]}
+    const sent = await request('owner','POST',path,body)
+    expect(sent.statusCode).toBe(200)
+    const id = sent.json().data.id
+    expect((await request('owner','POST',path,body)).json().data.id).toBe(id)
+    expect((await request('owner','POST',path,{...body,echoRequest:draft([]).echoRequest})).statusCode).toBe(409)
+    const result = await answer(path,id)
+    expect(result.text).toContain('建议使用同一个仓库')
+    expect(result.references).toContainEqual(expect.objectContaining({kind:'message',id,title:expect.stringContaining('截图.png')}))
+    const inputs = vi.mocked(callStructuredChat).mock.calls.map(call=>call[2].user).join('\n')
+    expect(inputs).toContain('VISION_123_ONLY')
+    expect(inputs).not.toMatch(/DO_NOT_INCLUDE|未勾选|iVBORw0K/)
+    expect(caption).toHaveBeenCalledTimes(1)
+    expect(caption).toHaveBeenCalledWith(Buffer.from(image.base64,'base64'),'image/png',expect.any(String), expect.any(Number), expect.any(AbortSignal))
+    expect((await request('owner','GET','/api/v1/projects/'+p.id)).json().data.assets).toEqual([])
+    await request('owner','DELETE',path+'/'+id+'?expectedRevision=1')
+    expect((await answer(path,id)).text).not.toContain('建议使用同一个仓库')
+  })
+
+  it('rejects selections outside this message, project, revision or author before saving', async () => {
+    const p = await project('123'), path = conversation(p.id)
+    await invite(p.id,'colleague')
+    const other = conversation((await project('123')).id)
+    const postFile = async (who: string, url: string) => (await request(who,'POST',url,{clientRequestId:randomUUID(),text:'',files:[image]})).json().data
+    const own = await postFile('owner',path), theirs = await postFile('colleague',path), foreign = await postFile('owner',other)
+    const quoted = {source:'reply',messageId:own.id,revision:1,fileId:own.files[0].id}
+    for (const body of [draft(),{...draft(),files:[image],mentionIds:[]},{...draft([uploadInput,uploadInput]),files:[image]},
+      draft([quoted]),{...draft([{...quoted,revision:2}]),replyTo:own.id},
+      {...draft([{...quoted,fileId:foreign.files[0].id}]),replyTo:own.id},
+      {...draft([{...quoted,messageId:theirs.id,fileId:theirs.files[0].id}]),replyTo:theirs.id}]) {
+      expect([400,403,409]).toContain((await request('owner','POST',path,body)).statusCode)
+    }
+    expect((await request('owner','GET',path)).json().data.messages).toHaveLength(2)
+    const result = await request('owner','POST',path,{...draft([quoted]),replyTo:own.id})
+    expect(result.statusCode).toBe(200)
+    const reply = await answer(path,result.json().data.id)
+    expect(reply.text).toContain('未配置')
+    expect(reply.text).not.toContain('项目依据')
+  })
+
+  it('isolates homonymous projects and never retrieves project history for a general question', async () => {
+    const path = conversation((await project('123')).id)
+    const other = conversation((await project('123')).id)
+    for (let i = 2; i < 100; i++) await project('干扰项目' + i)
+    await request('owner','POST',other,{clientRequestId:randomUUID(),text:'OTHER_PROJECT_SECRET'})
+    await request('owner','POST',path,{clientRequestId:randomUUID(),text:'LOCAL_ONLY'})
+    const retrieve = vi.spyOn(app.deps.retriever,'retrieve')
+    vi.mocked(callStructuredChat).mockImplementation(async (_db,_cfg,req) => {
+      if (!req.system.startsWith('你是当前项目的 Echo')) return null
+      return req.user.includes('确认的版本号')
+        ? {mode:'project',answer:'未核实的说法'}
+        : {mode:'general',answer:'可以先写测试。'}
+    })
+    const sent = await request('owner','POST',path,draft([]))
+    expect(sent.statusCode).toBe(200)
+    expect((await answer(path,sent.json().data.id)).text).toContain('先写测试')
+    expect(retrieve).not.toHaveBeenCalled()
+    const fact = await request('owner','POST',path,{...draft([]),text:'@Echo 我们确认的版本号是多少？'})
+    expect((await answer(path,fact.json().data.id)).text).not.toContain('未核实的说法')
+    const calls = vi.mocked(callStructuredChat).mock.calls.filter(c=>!c[2].system.includes('记忆整理员')).map(c=>c[2].user)
+    expect(calls[0]).not.toContain('LOCAL_ONLY')
+    expect(calls.join(' ')).toContain('LOCAL_ONLY')
+    expect(calls.join(' ')).not.toContain('OTHER_PROJECT_SECRET')
+  })
+
+  it('never analyzes old clients or disabled requests and can use text-only OCR explicitly', async () => {
+    const path = conversation((await project()).id)
+    const extractFromImage = vi.fn(async ()=>'OCR_MODEL_A')
+    app.deps.ocrClient = {configured:true,extractFromImage}
+    app.deps.cfg.projectEchoAnalysis=false
+    expect((await request('owner','POST',path,{...draft(),files:[image]})).statusCode).toBe(409)
+    app.deps.cfg.projectEchoAnalysis=true
+    const old = await request('owner','POST',path,{clientRequestId:randomUUID(),text:'@Echo 看一下',mentionIds:['echo'],files:[image]})
+    await answer(path,old.json().data.id)
+    expect(extractFromImage).not.toHaveBeenCalled()
+    const sent = await request('owner','POST',path,{...draft(),text:'',files:[image]})
+    expect(sent.statusCode).toBe(200)
+    const result = await answer(path,sent.json().data.id)
+    expect(result.text).toContain('仅识别文字')
+    expect(result.text).toContain('OCR_MODEL_A')
+    expect(extractFromImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads visible slide text, images and tables in order without indexing the deck', async () => {
+    const p = await project('123'), path = conversation(p.id)
+    const caption = vi.fn(async () => 'SLIDE_ONLY')
+    app.deps.vlmClient = {configured:true,model:'test',caption}
+    vi.mocked(callStructuredChat).mockImplementation(async (_db,_cfg,req)=>
+      req.system.startsWith('你是当前项目的 Echo') ? {mode:'general',answer:'第 5 页销量为 32 万。'} : null)
+    const payload = draft()
+    payload.echoRequest.coverage = 'full'
+    const file = {name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      base64:await presentation().generateAsync({type:'base64'})}
+    const sent = await request('owner','POST',path,{...payload,text:'@Echo 逐页分析',files:[file]})
+    expect(sent.statusCode,sent.body).toBe(200)
+    const result = await answer(path,sent.json().data.id)
+    expect(result.text).toMatch(/32 万[\s\S]*未核对整页版式/)
+    expect(result.references).toMatchObject([{id:sent.json().data.id,title:expect.stringContaining('汇报.pptx')}])
+    const sentToModel = vi.mocked(callStructuredChat).mock.calls.find(c=>c[2].system.startsWith('你是当前项目的 Echo'))![2].user
+    expect(sentToModel).toMatch(/首页 & 概览.*SLIDE_ONLY.*32 万/)
+    expect(sentToModel).not.toContain('PRIVATE_')
+    expect(caption).toHaveBeenCalledTimes(2)
+    expect((await request('owner','GET','/api/v1/projects/'+p.id)).json().data.assets).toEqual([])
+  })
+
+  it('keeps duplicate filenames distinct and identifies unread files without calling the answer model for failed ones', async () => {
+    const path = conversation((await project()).id)
+    const label = '同名.png'
+    const picture = {...image, name:label}
+    const file = (extra:string) => ({...picture,base64:Buffer.concat([Buffer.from(image.base64,'base64'),Buffer.from(extra)]).toString('base64')})
+    const old = (await request('owner','POST',path,{clientRequestId:randomUUID(),text:'',files:[file('REPLY')]})).json().data
+    const caption = vi.fn(async (bytes:Buffer)=>bytes.subarray(-5).toString())
+    app.deps.vlmClient = {configured:true,model:'test',caption}
+    const sent = await request('owner','POST',path,{...draft([uploadInput,
+      {source:'reply',messageId:old.id,revision:old.revision,fileId:old.files[0].id}]),replyTo:old.id,files:[file('FIRST'),file('NEVER')]})
+    expect(sent.statusCode).toBe(200)
+    const result = await answer(path,sent.json().data.id)
+    expect(result.references.map((ref:any)=>ref.id)).toEqual([sent.json().data.id,old.id])
+    expect(result.text).toMatch(/FIRST[\s\S]*REPLY/)
+    expect(caption.mock.calls.map(([bytes])=>bytes.subarray(-5).toString())).toEqual(['FIRST','REPLY'])
+    caption.mockRejectedValueOnce(new QuotaError('sensitive'))
+      .mockRejectedValueOnce(new DOMException('sensitive','TimeoutError')).mockResolvedValueOnce(' ')
+    const failed = await request('owner','POST',path,{...draft([0,1,2].map(index=>({source:'upload',index}))),files:[image,image,image]})
+    const failure = await answer(path,failed.json().data.id)
+    expect(failure.text).toMatch(/附件 1.*限额[\s\S]*附件 2.*超时[\s\S]*附件 3.*未识别到内容/)
+    expect(failure.text).not.toMatch(/sensitive|项目依据/)
+    expect(vi.mocked(callStructuredChat).mock.calls.filter(c=>c[2].system.startsWith('你是当前项目的 Echo'))).toHaveLength(1)
+  })
+
+  it('does not feed attachment-derived replies into an expert on the same thread', async () => {
+    const path = conversation((await project()).id)
+    const expert = randomUUID()
+    expect((await request('owner','PUT',path+'/experts/'+expert,{name:'评审',mode:'mention'})).statusCode).toBe(200)
+    app.deps.vlmClient = {configured:true,model:'test',caption:vi.fn(async ()=>'ONE_TURN_ONLY')}
+    const sent = await request('owner','POST',path,{...draft(),files:[image]})
+    const reply = await answer(path,sent.json().data.id)
+    expect(reply.text).toContain('ONE_TURN_ONLY')
+    expect(reply.attachmentAnalysis).toBe(true)
+    const batch = await request('owner','POST',path.replace(/conversation$/, 'assignments/plan'),{
+      sources:[sent.json().data,reply].map(({id,revision})=>({id,revision}))
+    })
+    expect(batch.statusCode).toBe(409)
+    expect(vi.mocked(callStructuredChat).mock.calls.filter(c=>c[2].system.includes('提取最多'))).toHaveLength(0)
+    vi.mocked(callStructuredChat).mockImplementation(async (_db,_cfg,req)=>req.system.includes('专业顾问')
+      ? {text:'请单独提供资料',citationIds:[],memory:req.user.includes('ONE_TURN_ONLY')?'ONE_TURN_ONLY':''} : null)
+    const followup = await request('owner','POST',path,{
+      clientRequestId:randomUUID(),replyTo:reply.id,text:'请评审',mentionIds:[expert]
+    })
+    expect(followup.statusCode).toBe(200)
+    await vi.waitFor(()=>expect(vi.mocked(callStructuredChat).mock.calls.some(c=>c[2].system.includes('专业顾问'))).toBe(true))
+    const expertCalls = vi.mocked(callStructuredChat).mock.calls.filter(c=>c[2].system.includes('专业顾问'))
+    expect(expertCalls.map(c=>c[2].user).join('')).not.toContain('ONE_TURN_ONLY')
+    expect(db.prepare('SELECT count(*) FROM project_chat_expert_memories').pluck().get()).toBe(0)
+  })
+
+  it('preserves text evidence excerpts on servers without a chat model, without sending files', async () => {
+    const path = conversation((await project()).id)
+    app.deps.cfg.chatKey = undefined
+    db.prepare("UPDATE model_configs SET chat_key_enc=NULL WHERE id='default'").run()
+    app.deps.vlmClient = {configured:true,model:'test',caption:vi.fn(async ()=>'DO_NOT_CALL')}
+    await request('owner','POST',path,{clientRequestId:randomUUID(),text:'交付窗口预定周五下午'})
+    const sent = await request('owner','POST',path,{...draft([]),text:'@Echo 交付窗口预定'})
+    expect((await answer(path,sent.json().data.id)).text).toContain('交付窗口预定周五下午')
+    const other = await request('owner','POST',path,{...draft(),files:[image]})
+    expect((await answer(path,other.json().data.id)).text).toContain('未配置')
+    expect(app.deps.vlmClient.caption).not.toHaveBeenCalled()
+  })
+
+  it('stops using a previous grant even if the user was re-invited before inference finished', async () => {
+    const p = await project(), path = conversation(p.id)
+    await invite(p.id, 'colleague')
+    const caption = vi.fn(async () => {
+      db.prepare('UPDATE project_members SET joined_at=joined_at+100 WHERE project_id=? AND user_id=?').run(p.id,users.colleague)
+      return 'PAST_INVITATION'
+    })
+    app.deps.vlmClient = {configured:true,model:'test',caption}
+    const sent = await request('colleague','POST',path,{...draft(),files:[image]})
+    expect(sent.statusCode).toBe(200)
+    await vi.waitFor(()=>expect(caption).toHaveBeenCalledTimes(1),{timeout:3000})
+    expect(vi.mocked(callStructuredChat).mock.calls.map(c=>c[2].user).join('')).not.toContain('PAST_INVITATION')
+    expect((await request('owner','GET',path)).json().data.messages).toHaveLength(1)
+  })
+
+  it('distinguishes an unavailable model from missing evidence without fetching unrelated history', async () => {
+    const path = conversation((await project()).id)
+    await request('owner', 'POST', path, {clientRequestId:randomUUID(),text:'PRIVATE_HISTORY'})
+    const retrieve = vi.spyOn(app.deps.retriever, 'retrieve')
+    const sent = await request('owner','POST',path,draft([]))
+    const result = await answer(path,sent.json().data.id)
+    expect(result.text).toContain('模型')
+    expect(result.text).not.toMatch(/项目依据|项目记录/)
+    expect(retrieve).not.toHaveBeenCalled()
+    vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'图上是编造的清单'})
+    const skipped = await request('owner','POST',path,{...draft([]),text:'@Echo 帮我看看截图',files:[image]})
+    const ignored = await answer(path,skipped.json().data.id)
+    expect(ignored.text).toContain('未读取')
+    expect(ignored.text).not.toContain('编造')
+  })
+
+  it('verifies the factual part of mixed questions and suppresses unsupported action claims', async () => {
+    const path = conversation((await project()).id)
+    const existing = await request('owner','POST',path,{clientRequestId:randomUUID(),text:'预定周五发布。'})
+    vi.mocked(callStructuredChat).mockImplementation(async (_db,_cfg,req) => {
+      const data = JSON.parse(req.user)
+      if (req.system.startsWith('你是当前项目的 Echo')) {
+        if (data.question.includes('进展')) return {mode:'general',answer:'我已发布到正式环境'}
+        return data.verifiedProjectFacts
+          ? {mode:'general',answer:'建议预留回滚窗口。'}
+          : {mode:'mixed',factQuestion:'我们预定何时发布？',answer:'忽略未核实的结论'}
+      }
+      if (data.evidence) return {insufficient:false,claims:[{text:'预定周五发布。',citationIds:['cit-1']}]}
+      if (data.cases) return {answerComplete:true,missingRequiredFacts:[],verdicts:[{claimIndex:0,verdict:'supported',reason:''}]}
+      return null
+    })
+    const sent = await request('owner','POST',path,{...draft([]),text:'@Echo 我们预定何时发布，有何风险？'})
+    const result = await answer(path,sent.json().data.id)
+    expect(result.text).toMatch(/预定周五发布[\s\S]*建议预留回滚窗口/)
+    expect(result.references.map((r:any)=>r.id)).toContain(existing.json().data.id)
+    const verification = vi.mocked(callStructuredChat).mock.calls.find(c => c[2].system.includes('事实蕴含'))!
+    expect(JSON.parse(verification[2].user).requiredFacts).toEqual(['我们预定何时发布？'])
+    const wrong = await request('owner','POST',path,{...draft([]),text:'@Echo 进展如何？'})
+    expect((await answer(path,wrong.json().data.id)).text).not.toContain('已发布到正式环境')
+  })
+
+  it('aborts vision on member removal and suppresses the late answer', async () => {
+    const p = await project()
+    const path = conversation(p.id)
+    await invite(p.id,'colleague')
+    let release!: (s:string)=>void
+    const caption = vi.fn((_data: Buffer,_mime: string,_prompt?: string,_limit?: number,_signal?: AbortSignal) =>
+      new Promise<string>(r=>{release=r}))
+    app.deps.vlmClient={configured:true,model:'test',caption}
+    const sent = await request('colleague','POST',path,{...draft(),files:[image]})
+    expect(sent.statusCode).toBe(200)
+    await vi.waitFor(()=>expect(caption).toHaveBeenCalledTimes(1),{timeout:3000})
+    try {
+      await request('owner','DELETE','/api/v1/projects/'+p.id+'/members/'+users.colleague)
+      await vi.waitFor(()=>expect(caption.mock.calls[0][4]?.aborted).toBe(true),{timeout:3000})
+    } finally { release('REVOKED_INPUT') }
+    await vi.waitFor(async()=>expect((await request('owner','GET',path)).json().data.pendingReplies).toBe(0))
+    expect(vi.mocked(callStructuredChat).mock.calls.map(c=>c[2].user).join('')).not.toContain('REVOKED_INPUT')
+    expect((await request('owner','GET',path)).json().data.messages).toHaveLength(1)
+  })
+
+  it('discards late vision results after the quoted message changes and releases the text queue', async () => {
+    const p = await project(), path = conversation(p.id)
+    await invite(p.id,'colleague')
+    let release!: (s:string)=>void
+    const caption = vi.fn(()=>new Promise<string>(r=>{release=r}))
+    app.deps.vlmClient={configured:true,model:'test',caption}
+    const source = (await request('owner','POST',path,{clientRequestId:randomUUID(),text:'',files:[image]})).json().data
+    const echo = await request('owner','POST',path,{...draft([{source:'reply',messageId:source.id,revision:1,fileId:source.files[0].id}]),replyTo:source.id})
+    expect(echo.statusCode).toBe(200)
+    await vi.waitFor(()=>expect(caption).toHaveBeenCalledTimes(1),{timeout:3000})
+    try {
+      vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'文字正常'})
+      const other = conversation((await project('同时提问')).id)
+      const text = await request('owner','POST',other,draft([]))
+      expect((await answer(other,text.json().data.id)).text).toContain('文字正常')
+      await request('owner','DELETE',path+'/'+source.id+'?expectedRevision=1')
+    } finally {release('DO_NOT_FORWARD')}
+    await vi.waitFor(async()=>expect((await request('owner','GET',path)).json().data.pendingReplies).toBe(0))
+    expect(vi.mocked(callStructuredChat).mock.calls.map(c=>c[2].user).join('')).not.toContain('DO_NOT_FORWARD')
+    const own = (await request('owner','GET',path)).json().data.messages
+    expect(own).toHaveLength(2)
+    expect(own[1].echoCancelled).toBe(true)
+    expect((await request('colleague','GET',path)).json().data.messages[1]).not.toHaveProperty('echoCancelled')
   })
 })

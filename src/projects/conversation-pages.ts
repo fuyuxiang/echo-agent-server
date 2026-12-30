@@ -1,0 +1,110 @@
+import { extname } from 'node:path'
+import { readWordBody } from '../kb/parsers/docx.js'
+import { readPresentation } from '../kb/parsers/pptx.js'
+import { readCsv, readLines } from '../kb/parsers/text.js'
+import { readWorkbook } from '../kb/parsers/xlsx.js'
+import type { ReadOptions } from '../kb/parsers/office.js'
+
+type Options = Required<ReadOptions> & { signal: AbortSignal }
+type Report = { parts: { text: string; page?: number }[]; notices: string[] }
+
+function unread(reason: string): Report {
+  return { parts: [], notices: [reason] }
+}
+
+async function slides(data: Buffer, options: Options): Promise<Report> {
+  const { pages, units, hidden, skipped } = await readPresentation(data, options)
+  const parts = new Map<number, string>()
+  for (const unit of units) {
+    if (unit.location.kind !== 'page_section' || !unit.location.page) continue
+    const page = unit.location.page
+    const text = (unit.modality ? '图片识别 ' : '') + unit.text
+    parts.set(page, [parts.get(page), text].filter(Boolean).join('\n'))
+  }
+  const blank = pages.filter(p => p.status === 'blank').map(p => p.page)
+  const gaps = pages.filter(p => p.status === 'failed' || p.status === 'partial').map(p => p.page)
+  const notices = [
+    '可见页序共 ' + pages.length + ' 页，取得内容 ' + parts.size + ' 页，跳过隐藏页 ' + hidden + ' 页和讲者备注。未核对整页版式。',
+    blank.length ? '空白页为 ' + blank.join('、') + '。' : '',
+    gaps.length ? '未能完整识别的页码为 ' + gaps.join('、') + '。' : '',
+    skipped ? '达到上限，另有 ' + skipped + ' 页未检查。' : ''
+  ]
+  return { parts: Array.from(parts, ([page, text]) => ({ page, text })), notices: notices.filter(Boolean) }
+}
+
+async function parse(ext: string, data: Buffer, options: Options): Promise<Report> {
+  switch (ext) {
+    case '.ppt': return unread('请先将旧版演示文稿转换为 PPTX。')
+    case '.pptx': return slides(data, options)
+    case '.docx': return readWordBody(data, options)
+    case '.xlsx': return readWorkbook(data, options.check)
+    case '.pdf': {
+      const { readPdfPages } = await import('../kb/parsers/pdf.js')
+      options.check()
+      return readPdfPages(data, options)
+    }
+    case '.csv':
+    case '.txt':
+    case '.md': {
+      if (ext === '.csv' && data.length > 512 * 1024) return unread('CSV 超过 512 KiB，请拆分后再分析。')
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+      if (text.includes('\0')) return unread('无法读取，请提供 UTF-8 文本。')
+      return ext === '.csv' ? readCsv(text) : readLines(text)
+    }
+    default: return unread('暂不支持该文档格式。')
+  }
+}
+
+/** 输入已通过上传扫描。只处理当前消息授权的副本，不走知识库摄取或持久化。 */
+export async function analyzeDocument(file: { name: string; mime: string; data: Buffer }, options: Options): Promise<Report> {
+  let stopped = false
+  const check = () => {
+    stopped = true
+    options.signal.throwIfAborted()
+    options.check()
+    stopped = false
+  }
+  check()
+  if (file.data.length > 5 * 1024 * 1024) return unread('文件超过 5 MiB。')
+  if (!file.data.length) return unread('文件为空。')
+  const reasons = new Set<string>()
+  const describe = async (bytes: Buffer, mime: string) => {
+    try {
+      return (await options.describe(bytes, mime)).trim()
+    } catch (error) {
+      if (error instanceof Error) {
+        if ('code' in error && error.code === 'quota_exceeded') reasons.add('识图配额不足')
+        else if (error.name === 'TimeoutError') reasons.add('识图超时')
+        else if (error.message.includes('未配置')) reasons.add('识图服务未配置')
+        else if (error.message.includes('数量已达上限')) reasons.add('已达到本轮图片上限')
+      }
+      return ''
+    }
+  }
+
+  let report: Report
+  try {
+    report = await parse(extname(file.name).toLowerCase(), file.data, { check, describe, signal: options.signal })
+  } catch (error) {
+    if (stopped) throw error
+    check()
+    return unread(error instanceof Error && error.name === 'PasswordException'
+      ? 'PDF 已加密，请提供解密后的副本。' : '无法读取文档，请检查文件格式、编码或完整性。')
+  }
+  check()
+  if (reasons.size) report.notices.push([...reasons].join('、') + '。')
+  const parts: Report['parts'] = []
+  let remaining = 24000
+  for (const part of report.parts) {
+    const text = part.text.trim()
+    if (!text) continue
+    if (remaining) parts.push({ ...part, text: text.slice(0, remaining) })
+    if (text.length > remaining) {
+      report.notices.push((part.page ? '第 ' + part.page + ' 页起' : '') + '超出 24000 字，内容已截断。')
+      break
+    }
+    remaining -= text.length
+  }
+  if (!parts.length && !report.notices.length) report.notices.push('文件无可读内容。')
+  return { parts, notices: report.notices }
+}
