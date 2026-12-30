@@ -7,6 +7,7 @@ import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import { callStructuredChat } from '../models/structured-chat.js'
 import { resolveChatConfig } from '../models/chat-config.js'
 import { analyzeFiles, bindRequest, type BoundRequest, type EchoRequest } from './conversation-analysis.js'
+import { searchPolicy, searchPublic, validateSearch, type PublicResult } from './conversation-search.js'
 import { composeAnswer } from './conversation-answer.js'
 import { AutomaticProjectMemory } from './automatic-memory.js'
 import { taskDocumentGuards } from './assignments.js'
@@ -145,6 +146,7 @@ export class ProjectConversation {
       .all(project.id, project.id) as Array<{ messageId: string; count: number }>
     return {
       ...this.readState(project, userId),
+      publicSearch: searchPolicy(this.app.deps.cfg),
       messages: page.map(row => ({ ...this.present(project, audience, row, files), echoCancelled: row.echoCancelled ? true : undefined })),
       experts: this.experts(project.id).map(({ id, name, role, mode, revision }) => ({ id, name, role, mode, revision })),
       pendingReplies: (this.db.prepare(`SELECT count(*) AS n FROM project_chat_jobs WHERE project_id=?
@@ -276,6 +278,9 @@ export class ProjectConversation {
         input.files.forEach(({ name, mime, data }, position) => insert.run(randomUUID(), message.id, position, name, mime, data))
       }
       if (input.echoRequest) {
+        if (input.echoRequest.publicSearch === 'policy') {
+          validateSearch(this.app.deps.cfg, project.name, input.echoRequest.search)
+        }
         bindRequest(this.db, input.echoRequest, message, origin,
           readProjectSettings(this.db, project.id).revision, gatewaySettings(this.db).revision, member)
       }
@@ -831,7 +836,8 @@ export class ProjectConversation {
     const signal = AbortSignal.any([this.stopSignal.signal, controller.signal, AbortSignal.timeout(270_000)])
     const current = () => {
       const live = this.live(job)
-      return live && !signal.aborted && deps.cfg.projectEchoAnalysis && this.modelPolicyCurrent(project.id, policy)
+      return live && !signal.aborted && (!request.search || searchPolicy(deps.cfg)?.revision === request.search.revision)
+        && deps.cfg.projectEchoAnalysis && this.modelPolicyCurrent(project.id, policy)
         && this.db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND role=? AND joined_at=?')
           .get(project.id, job.triggeringUserId, request.role, request.joinedAt)
         && this.allowedDocuments(project, live.audience, [...guards])
@@ -852,7 +858,7 @@ export class ProjectConversation {
       const excluded = !request.inputs.length && this.db.prepare(
         'SELECT 1 FROM project_chat_files WHERE message_id IN (?,?) LIMIT 1'
       ).get(source.id, source.replyTo)
-      if (!enabled && !policy.modelId && !request.inputs.length && !excluded) {
+      if (!enabled && !policy.modelId && !request.inputs.length && !excluded && !request.search) {
         // Preserve the existing deterministic project excerpts on text-only installations.
         return await this.answer(job, { project, source, audience: this.clearance(project.id) }, policy)
       }
@@ -868,11 +874,24 @@ export class ProjectConversation {
       if (!enabled) notices.push('项目对话模型未配置或已停用，本轮未分析附件。')
       const asksAboutFile = !question || /截图|图[片中里]|附件|文件|文稿|文档|PPT|PDF/i.test(question)
       const missing = !observations.length && (request.inputs.length > 0 || (excluded && asksAboutFile))
-      const result = !enabled || missing ? { text: notices.join('\n'), references: [] } : await composeAnswer(deps, {
+      let web: PublicResult[] | undefined
+      if (request.search && enabled && !missing) {
+        validateSearch(deps.cfg, project.name, request.search)
+        try {
+          web = await searchPublic(deps.cfg, request.search, signal)
+          notices.push(web.length ? '公开搜索 · ' + new Date().toISOString() + '\n' +
+            web.map((item,i) => '['+(i+1)+'] '+item.title+' '+item.url).join('\n') : '公开搜索未找到可用来源。')
+        } catch {
+          web = []
+          notices.push('公开搜索失败，未核实网上信息。请稍后重试。')
+        }
+        check()
+      } else if (request.search) notices.push('本轮未执行公开搜索。')
+      const result = !enabled || missing || (web?.length === 0 && !observations.length) ? { text: notices.join('\n'), references: [] } : await composeAnswer(deps, {
         question: question || '请说明本轮提供的附件内容、关键信息与未读部分。',
         full: request.coverage === 'full' || /逐页|全文|全部页面/.test(question),
         linked: source.attachments !== '[]' || source.references !== '[]' || Boolean(parent?.text.trim() && !request.inputs.length),
-        observations, notices, modelId: policy.modelId, signal, check,
+        observations, notices, web, modelId: policy.modelId, signal, check,
         facts: async () => {
           context = await this.context(project, source, this.clearance(project.id), job.triggeringUserId)
           check()

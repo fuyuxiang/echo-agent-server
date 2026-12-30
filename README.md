@@ -20,6 +20,8 @@ Echo Agent 企业组织记忆服务端。仓库包含 Fastify API、SQLite 数�
 
 升级时先备份数据库并应用 `034_project_echo_inputs.sql`。默认关闭，设置 `ECHO_PROJECT_ANALYSIS=true` 后重启服务。在已登录的 `GET /api/v1/projects/capabilities` 响应核对 `projectEchoAnalysis`、`projectEchoRevision`、`projectEchoDocuments` 和 `projectEchoVision`。项目对话需要可用的组织聊天模型。识图走组织的视觉服务或已开启图片理解的主模型，只有 OCR 时仅提取可辨文字。客户端展示的个人模型选择不能决定群内识图能力。
 
+组织可选配置 `ECHO_PROJECT_SEARCH_URL`（HTTPS）与 `ECHO_PROJECT_SEARCH_KEY_FILE`。搜索端接收 POST JSON `{"query":"用户单独核对的公开词"}`，如有密钥则通过 Bearer 传递。应答为 `{"results":[{"title":"标题","url":"https://example.org","snippet":"网页摘要"}]}`。限时 8 秒、256 KiB，最多保留 5 条 HTTPS 来源，禁止重定向。未配置时关闭。群设置和会话快照只显示服务主机及配置版本。发送人需要核对可公开的词，搜索服务不接收原问题、项目材料或附件。服务地址变化后需重新选择。
+
 新版客户端在提及 Echo 时随消息提交可选 `echoRequest`。其中 `gatewayRevision` 取本次看到的 `projectEchoRevision`，模型配置变更时返回 409，需刷新后重新确认。未带请求的旧客户端保持原有行为。只有明确选择的本次上传或本人直接引用且仍可见的文件才用于分析。成员身份、邀请、项目策略、模型配置和消息版本在处理期间重复检查。只分享文件不会启动分析，分析结果向群内公开，不自动入库。一般建议与项目事实分开，事实仍走证据审查。
 
 群文件每条新上传合计最多 5 MiB。每轮最多选择 10 项，文件处理时间上限 120 秒，最多 12 次图片识别、24,000 字。PPTX 在前 200 张幻灯片中按可见页顺序提取结构和部分内嵌图，跳过隐藏页与备注，暂不还原整页布局。PDF 最多读取前 100 页文字和前 12 页图像。支持 DOCX、XLSX、CSV、TXT 和 MD，未覆盖内容见回复提示。临时文件不进入知识库摄取队列。使用独立视觉服务时需实际核对其图片描述质量，GIF 首帧转换依赖 ffmpeg。

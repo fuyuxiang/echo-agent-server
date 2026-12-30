@@ -38,6 +38,8 @@ const Schema = z.object({
   chatBaseUrl: z.string().optional(),
   chatKey: z.string().optional(),
   projectEchoAnalysis: EnvBoolean.default(false),
+  projectSearchUrl: z.string().url().optional(),
+  projectSearchKey: z.string().optional(),
   projectChatModels: z.array(ProjectModelId).max(40).default([]),
 
   // 远端嵌入/精排(不配则用本地 ONNX 或降级实现)
@@ -133,6 +135,8 @@ function secretValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = Schema.safeParse({
     projectEchoAnalysis: env.ECHO_PROJECT_ANALYSIS,
+    projectSearchUrl: env.ECHO_PROJECT_SEARCH_URL || undefined,
+    projectSearchKey: secretValue(env, 'ECHO_PROJECT_SEARCH_KEY'),
     port: env.ECHO_PORT,
     host: env.ECHO_HOST,
     dbPath: env.ECHO_DB_PATH,

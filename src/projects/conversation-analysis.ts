@@ -15,8 +15,9 @@ export const echoRequest = z.object({
       fileId: z.string().uuid() }).strict()
   ])).max(10),
   coverage: z.enum(['question', 'full']),
-  publicSearch: z.enum(['off', 'policy'])
-}).strict()
+  publicSearch: z.enum(['off', 'policy']),
+  search: z.object({ keywords:z.string().trim().min(1).max(100), revision:z.string().length(64) }).strict().optional()
+}).strict().refine(v => v.publicSearch === 'policy' ? Boolean(v.search) : !v.search, '请单独确认公开的搜索关键词')
 
 export type EchoRequest = z.infer<typeof echoRequest>
 type Source = { id: string; authorId: string; revision: number }

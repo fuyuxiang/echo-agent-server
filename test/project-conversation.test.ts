@@ -607,6 +607,70 @@ describe('opt-in Echo answers', () => {
   }
   beforeEach(() => { app.deps.cfg.projectEchoAnalysis = true })
 
+  it('sends only explicit public keywords to the configured search host and checks policy changes', async () => {
+    const path = conversation((await project('保密项目')).id)
+    const config = app.deps.cfg
+    const settings = async () => (await request('owner','GET',path + '/settings')).json().data
+    expect((await settings()).publicSearch).toBeUndefined()
+    config.projectSearchUrl = 'https://search.test/query'
+    config.projectSearchKey = 'SECRET_KEY'
+    const policy = (await settings()).publicSearch
+    expect(policy).toEqual({ host:'search.test', revision:expect.any(String) })
+    const payload = (keywords: string) => ({
+      ...draft([]), text: '@Echo 客户北风内部成本 86753，请核实公开版本信息',
+      echoRequest: {...draft([]).echoRequest, publicSearch:'policy', search:{keywords, revision:policy.revision}}
+    })
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({results:[
+      {title:'官方说明', url:'https://docs.test/release', snippet:'版本说明摘要'},
+      {title:'无效地址', url:'javascript:code', snippet:'不可信内容'}
+    ]}))
+    try {
+      vi.mocked(callStructuredChat).mockResolvedValue({mode:'general', answer:'参考公开说明。'})
+      for (const bad of ['保密项目', '成本 86753', 'test@example.com', 'http://local', '']) {
+        expect((await request('owner','POST',path,payload(bad))).statusCode).toBe(400)
+      }
+      const body = payload('TypeScript 5.8 release')
+      const sent = await request('owner','POST',path,body)
+      expect(sent.statusCode).toBe(200)
+      const result = await answer(path,sent.json().data.id)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(fetcher).toHaveBeenCalledWith(config.projectSearchUrl,expect.objectContaining({
+        body:JSON.stringify({query:'TypeScript 5.8 release'}),redirect:'error'
+      }))
+      expect(result.text).toContain('https://docs.test/release')
+      expect(result.text).toMatch(/公开搜索.*20\d\d-/)
+      const user = vi.mocked(callStructuredChat).mock.calls[0][2].user
+      expect(user).toContain('版本说明摘要')
+      expect(user).not.toMatch(/SECRET_KEY|不可信内容/)
+      config.projectSearchUrl = 'https://other.test/'
+      expect((await request('owner','POST',path,payload('TypeScript'))).statusCode).toBe(409)
+      config.projectSearchUrl = undefined
+      expect((await request('owner','POST',path,payload('TypeScript'))).statusCode).toBe(409)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    } finally { fetcher.mockRestore() }
+  })
+
+  it('does not invent web evidence on search failure or send the question when search is off', async () => {
+    app.deps.cfg.projectSearchUrl = 'https://search.test/query'
+    const path = conversation((await project()).id)
+    const policy = (await request('owner','GET',path)).json().data.publicSearch
+    expect(policy?.host).toBe('search.test')
+    const fetcher = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('INTERNAL'))
+    try {
+      const payload = {...draft([]),echoRequest:{...draft([]).echoRequest, publicSearch:'policy',
+        search:{keywords:'Rust edition',revision:policy.revision}}}
+      const sent = await request('owner','POST',path,payload)
+      const failure = await answer(path,sent.json().data.id)
+      expect(failure.text).toContain('公开搜索失败')
+      expect(failure.text).not.toContain('INTERNAL')
+      expect(callStructuredChat).not.toHaveBeenCalled()
+      vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'离线建议'})
+      await answer(path,(await request('owner','POST',path,draft([]))).json().data.id)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(vi.mocked(callStructuredChat).mock.calls[0][2].user).publicResults).toBeUndefined()
+    } finally { fetcher.mockRestore() }
+  })
+
   it('rejects consent from a stale vision gateway before saving new messages', async () => {
     const path = conversation((await project()).id)
     const caps = (await request('owner','GET','/api/v1/projects/capabilities')).json().data

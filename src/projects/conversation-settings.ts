@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { searchPolicy } from './conversation-search.js'
 import type { Config } from '../config.js'
 import type { DB } from '../db/index.js'
 import { organizationProjectModels, resolveChatConfig } from '../models/chat-config.js'
@@ -72,6 +73,7 @@ export function presentProjectSettings(db: DB, cfg: Config, project: ProjectScop
   const chat = resolveChatConfig(db, cfg, settings.modelId)
   return {
     ...settings,
+    publicSearch: searchPolicy(cfg),
     canManage,
     activeModelId: chat.configured ? chat.model : null,
     modelOptions: organizationProjectModels(db, cfg).map(id => ({ id, label: id })),
