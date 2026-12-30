@@ -12,7 +12,7 @@ import { ProjectModelId } from '../config.js'
 import { resolveChatConfig } from '../models/chat-config.js'
 import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import {
- canUseProjectKnowledgeScope, presentProjectSettings, projectAudienceClearance, projectConversationVisibility, projectKnowledgeScopes, ProjectSettingsFault,
+ canUseProjectKnowledgeScope, fallbackOcrHost, presentProjectSettings, projectAudienceClearance, projectConversationVisibility, projectKnowledgeScopes, ProjectSettingsFault,
  readProjectSettings, updateProjectSettings
 } from '../projects/conversation-settings.js'
 import type { AuthedRequest } from '../auth/jwt.js'
@@ -174,6 +174,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerExecution(services)
  route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow(),projectConversation:true,projectChatFiles:true,
   ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:cfg.projectEchoDocuments,
+   projectEchoOcrFallback:fallbackOcrHost(app.deps),
    projectEchoVision:app.deps.vlmClient.configured?'vision':app.deps.ocrClient.configured?'ocr':'none'}),
   automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
  const cursor = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
@@ -269,7 +270,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  })
  route('GET',conversationPath+'/settings',req=>{
   const current=project(pid(req),actor(req))
-  return presentProjectSettings(db,app.deps.cfg,current,current.role==='admin')
+  return presentProjectSettings(app.deps,current,current.role==='admin')
  })
  route('PATCH',conversationPath+'/settings',req=>{
   const current=project(pid(req),actor(req),true,true)
@@ -278,7 +279,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    scopeIds:z.array(z.string().trim().min(1).max(200)).max(20).optional()
   }).strict().refine(value=>value.modelId!==undefined||value.scopeIds!==undefined).parse(req.body)
   if(updateProjectSettings(db,app.deps.cfg,current,actor(req),patch))app.audit(req,'project_conversation_settings',current.id)
-  return presentProjectSettings(db,app.deps.cfg,current,true)
+  return presentProjectSettings(app.deps,current,true)
  })
  route('GET','/api/v1/projects/:projectId/member-candidates',req=>{
   const p=project(pid(req),actor(req),true,true)

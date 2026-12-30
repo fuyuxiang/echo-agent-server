@@ -56,7 +56,13 @@ export async function imageForChat(buf: Buffer, mime: string, signal?: AbortSign
   })
 }
 
+export function serviceHost(url?: string | null) {
+  if (!url) return undefined
+  try { return new URL(url).host || undefined } catch { return undefined }
+}
+
 export interface VlmClient {
+  readonly host?: string
   /** 是否已配置远端服务。用于 health 端点与诊断。 */
   readonly configured: boolean
   readonly model: string | null
@@ -75,6 +81,7 @@ export function createVlmClient(
     return {
       configured: true,
       model: chat.model,
+      host: serviceHost(chat.baseUrl),
       async caption(buf: Buffer, mime: string, prompt = CAPTION_PROMPT, maxTokens = 1200, signal?: AbortSignal): Promise<string> {
         signal?.throwIfAborted()
         const image = await imageForChat(buf, mime, signal)
@@ -117,6 +124,7 @@ export function createVlmClient(
   return {
     configured: true,
     model: model ?? null,
+    host: serviceHost(url),
     async caption(buf: Buffer, mime: string, _prompt?: string, maxTokens = 300, signal?: AbortSignal): Promise<string> {
       signal?.throwIfAborted()
       const form = new FormData()

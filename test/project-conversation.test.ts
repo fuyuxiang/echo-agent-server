@@ -780,6 +780,36 @@ describe('opt-in Echo answers', () => {
     expect(calls.join(' ')).not.toContain('OTHER_PROJECT_SECRET')
   })
 
+  it('discloses only service hosts and uses a separate OCR only on approved empty readings', async () => {
+    const path = conversation((await project()).id)
+    const caption = vi.fn(async () => '【无可识别文字】')
+    const extractFromImage = vi.fn(async () => 'RECOVERED_MODEL_123')
+    app.deps.cfg.ocrUrl = 'https://unused:key@ocr.example/private?token=SECRET'
+    app.deps.vlmClient = {configured:true,host:'vision.example',model:'v',caption}
+    app.deps.ocrClient = {configured:true,extractFromImage}
+    const settings = (await request('owner','GET',path+'/settings')).json().data
+    expect(settings.inputServices).toMatchObject({vision:'vision.example',ocr:'ocr.example',documents:true})
+    expect(JSON.stringify(settings)).not.toMatch(/SECRET|unused|private/)
+    const caps = async () => (await request('owner','GET','/api/v1/projects/capabilities')).json().data
+    expect((await caps()).projectEchoOcrFallback).toBe('ocr.example')
+    const run = async (host?: string) => {
+      const msg = draft()
+      const sent = await request('owner','POST',path,{...msg,files:[image],echoRequest:{...msg.echoRequest,ocrFallbackHost:host}})
+      expect(sent.statusCode).toBe(200)
+      return (await answer(path,sent.json().data.id)).text
+    }
+    expect(await run()).toContain('未识别到内容')
+    caption.mockRejectedValueOnce(new DOMException('slow','TimeoutError'))
+    expect(await run('ocr.example')).toContain('处理超时')
+    expect(extractFromImage).not.toHaveBeenCalled()
+    expect(await run('ocr.example')).toMatch(/仅识别文字[\s\S]*RECOVERED_MODEL_123|RECOVERED_MODEL_123[\s\S]*仅识别文字/)
+    expect(extractFromImage).toHaveBeenCalledTimes(1)
+    app.deps.cfg.ocrUrl = 'https://vision.example/ocr'
+    expect((await caps()).projectEchoOcrFallback).toBeUndefined()
+    expect(await run('ocr.example')).toContain('未识别到内容')
+    expect(extractFromImage).toHaveBeenCalledTimes(1)
+  })
+
   it('never analyzes old clients or disabled requests and can use text-only OCR explicitly', async () => {
     const path = conversation((await project()).id)
     const extractFromImage = vi.fn(async ()=>'OCR_MODEL_A')

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import type { Deps } from '../types.js'
+import { serviceHost } from '../kb/services/vlm.js'
 import { searchPolicy } from './conversation-search.js'
 import type { Config } from '../config.js'
 import type { DB } from '../db/index.js'
@@ -68,12 +70,24 @@ export function canUseProjectKnowledgeScope(db: DB, project: ProjectScope, docum
     .get({ scopeId: project.scopeId, projectId: project.id, documentScopeId })
 }
 
-export function presentProjectSettings(db: DB, cfg: Config, project: ProjectScope, canManage: boolean) {
+export function fallbackOcrHost({cfg, vlmClient, ocrClient}: Deps) {
+  const ocr = ocrClient.configured && serviceHost(cfg.ocrUrl)
+  return cfg.projectEchoAnalysis && vlmClient.configured && vlmClient.host && ocr && ocr !== vlmClient.host ? ocr : undefined
+}
+
+export function presentProjectSettings(deps: Deps, project: ProjectScope, canManage: boolean) {
+  const { db, cfg, vlmClient, ocrClient } = deps
   const settings = readProjectSettings(db, project.id)
   const chat = resolveChatConfig(db, cfg, settings.modelId)
   return {
     ...settings,
     publicSearch: searchPolicy(cfg),
+    inputServices: {
+      chat: chat.configured ? serviceHost(chat.baseUrl) : undefined,
+      analysis: cfg.projectEchoAnalysis, documents: cfg.projectEchoAnalysis && cfg.projectEchoDocuments,
+      vision: cfg.projectEchoAnalysis && vlmClient.configured ? vlmClient.host : undefined,
+      ocr: cfg.projectEchoAnalysis && ocrClient.configured ? serviceHost(cfg.ocrUrl) : undefined
+    },
     canManage,
     activeModelId: chat.configured ? chat.model : null,
     modelOptions: organizationProjectModels(db, cfg).map(id => ({ id, label: id })),
