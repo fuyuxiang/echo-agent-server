@@ -21,7 +21,7 @@ function unread(reason: string): Report {
 }
 
 async function slides(data: Buffer, options: Options): Promise<Report> {
-  const structure = await readPresentation(data, { check: options.check })
+  const structure = await readPresentation(data, { check: options.check, selection:options.selection })
   const wanted = options.targetPages
   const visible = structure.pages.filter(p => !wanted || wanted.includes(p.page))
   options.pageRead?.record(visible)
@@ -66,6 +66,7 @@ async function slides(data: Buffer, options: Options): Promise<Report> {
   const unselected = unchecked.filter(page => !selected.includes(page))
   const recognized = [...rendered].filter(([,caption]) => caption).map(([page]) => page)
   const notices = [
+    ...(options.selection?.block === 'title' ? ['只提取明确标记为标题的文本框。'] : []),
     ...options.plan ? coverage(pages.map(p => p.page), wanted, selected) : [],
     '可见页序共 ' + pages.length + ' 页，取得内容 ' + parts.size + ' 页，跳过隐藏页 ' + hidden + ' 页和讲者备注。',
     wanted ? '仅分析指定的第 ' + pageList(wanted) + ' 页，范围内可见 ' + visible.length + ' 页。' : '',

@@ -1,12 +1,17 @@
-import { includes, type Selection } from '../locations.js'
+import { chapterRange, includes, type Selection } from '../locations.js'
 import { tableSums, type TableRow } from './table-sums.js'
 
 export function readLines(text: string, scope?: Selection) {
   const lines = []
+  const source = text.split(/\r\n?|\n/, 24001)
+  const chapter = scope?.chapter && chapterRange(source, scope.chapter)
+  if (scope?.block === 'chapter' && !chapter) return {parts:[],notices:['无法确定唯一章节范围，未扩读全文。']}
   let number = 0
-  for (const line of text.split(/\r\n?|\n/, 24001)) {
+  for (const line of source) {
     if (number === 24000) return { parts: [{ text: lines.join('\n') }], notices: ['超过 24000 行，后续内容已截断。'] }
     number++
+    if (chapter && !includes(chapter, number-1)) continue
+    if (scope?.block === 'title' && !/^#{1,6}\s/.test(line)) continue
     if (includes(scope?.rows, number) && line.trim()) lines.push('第' + number + '行 ' + line)
   }
   return { parts: [{ text: lines.join('\n') }], notices: [] }

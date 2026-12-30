@@ -256,7 +256,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
         const { analyzeDocument } = await import('./conversation-pages.js')
         check()
         const result = await analyzeDocument(file, {
-          shadow:deps.cfg.documentPlanner && !request ? job?.shadow : undefined,
+          shadow:job?.shadow && deps.cfg.documentPlanner && !request ? job.shadow : undefined,
           capture:plan ? capture : undefined, maxImages,
           documentMode:request?.documentMode, targetPages, wordPageRender:!!request && deps.cfg.wordPageRender,
           signal, describe, check, pageRead, full: job?.full, question: job?.question,

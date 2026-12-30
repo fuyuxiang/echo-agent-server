@@ -61,3 +61,38 @@ it('applies explicit paragraph, table, sheet, cell and line restrictions before 
   expect((await run('x.txt',Buffer.from('PRIVATE\nok'), '只读第2行')).parts[0].text).toBe('第2行 ok')
   expect((await run('x.csv',Buffer.from('PRIVATE,9\nok,8'), '只读第2行')).parts[0].text).toBe('A2="ok" | B2="8"')
 })
+
+it('limits Word and Markdown chapter requests to a unique visible heading, even for embedded pictures',async()=>{
+  const {word}=await sample
+  const {default: JSZip} = await import('jszip')
+  const zip = await JSZip.loadAsync(word)
+  const p = (s:string) => '<w:p><w:t>'+s+'</w:t></w:p>'
+  const blocks = ['第三章 介绍','PRIVATE','第四章 付款','期限 30 天','第 5 章 其他','PRIVATE']
+  const read = async () => {
+    zip.file('word/document.xml','<w:document><w:body>'+blocks.map(p).join('')+'</w:body></w:document>')
+    return run('x.docx',await zip.generateAsync({type:'nodebuffer'}),'概括 Word 第 4 章，列出付款期限')
+  }
+  const result = await read()
+  expect(result.parts[0].text).toContain('段落4 期限 30 天')
+  expect(result.parts[0].text).not.toContain('PRIVATE')
+  const lines = await run('x.md',Buffer.from(blocks.join('\n')),'只读第四章')
+  expect(lines.parts[0].text).toContain('第4行 期限 30 天')
+  expect(lines.parts[0].text).not.toContain('PRIVATE')
+  blocks.unshift('第4章 付款')
+  expect((await read()).parts).toEqual([])
+  expect((await run('x.docx',word,'只看第4章')).parts).toEqual([])
+})
+
+it('reads only real title placeholders on restricted slides and rejects ambiguous line and sheet scopes',async()=>{
+  const {deck,sheet} = await sample
+  const {default: JSZip} = await import('jszip')
+  const zip = await JSZip.loadAsync(deck)
+  zip.file('ppt/slides/slide2.xml','<p:sld><p:spTree><p:sp><p:ph type="title"/><a:t>标题A</a:t></p:sp><p:sp><a:t>PRIVATE</a:t></p:sp></p:spTree></p:sld>')
+  const result = await run('x.pptx',await zip.generateAsync({type:'nodebuffer'}),'仅读取标题')
+  expect(result.parts).toEqual([{page:1,text:'# 标题A'}])
+  expect((await run('x.xlsx',sheet,'只看工作表「明细」和「内部」')).parts).toEqual([])
+  expect((await run('x.xlsx',sheet,'工作表「明细」和工作表「内部」')).parts).toEqual([])
+  expect((await run('x.xlsx',sheet,'排除 B2 单元格')).parts).toEqual([])
+  expect((await run('x.txt',Buffer.from('PRIVATE\nok'), '仅读第二行')).parts[0].text).toBe('第2行 ok')
+  expect((await run('x.txt',Buffer.from('PRIVATE\nok'), '只读最后两行')).parts).toEqual([])
+})
