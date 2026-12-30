@@ -37,6 +37,10 @@ const Schema = z.object({
   chatModel: z.string().optional(),
   chatBaseUrl: z.string().optional(),
   chatKey: z.string().optional(),
+  documentPlanner: EnvBoolean.default(false),
+  directDocumentVision: EnvBoolean.default(false),
+  wordPageRender: EnvBoolean.default(false),
+  scopedFileInput: EnvBoolean.default(false),
   projectEchoAnalysis: EnvBoolean.default(false),
   projectEchoDocuments: EnvBoolean.default(false),
   projectTaskChatFiles: EnvBoolean.default(false),
@@ -136,6 +140,10 @@ function secretValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = Schema.safeParse({
+    documentPlanner: env.ECHO_DOCUMENT_PLANNER,
+    directDocumentVision: env.ECHO_DIRECT_DOCUMENT_VISION,
+    wordPageRender: env.ECHO_WORD_PAGE_RENDER,
+    scopedFileInput: env.ECHO_SCOPED_FILE_INPUT,
     projectEchoAnalysis: env.ECHO_PROJECT_ANALYSIS,
     projectEchoDocuments: env.ECHO_PROJECT_ANALYSIS_DOCUMENTS,
     projectTaskChatFiles: env.ECHO_PROJECT_TASK_CHAT_FILES,
