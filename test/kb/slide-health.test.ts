@@ -37,3 +37,16 @@ it('does not disclose raw errors or perform checks when disabled', async () => {
   expect(state.status).toBe('unavailable')
   expect(JSON.stringify(state)).not.toContain('secret')
 })
+
+it('retries transient worker contention on the next poll after 15 seconds', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+  try {
+    const probe = vi.fn().mockResolvedValueOnce('worker_busy').mockResolvedValueOnce(undefined)
+    const health = createSlideHealth(true, probe)
+    expect((await health.check()).code).toBe('worker_busy')
+    expect(health.current().code).toBe('worker_busy')
+    clock.mockReturnValue(16000)
+    expect(health.current().status).toBe('checking')
+    expect((await health.check()).status).toBe('ready')
+  } finally { clock.mockRestore() }
+})

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { elements, openOffice, type VisualOptions } from './office.js'
+import { convertWithWorker } from './slide-socket.js'
 import type { SlideIssue } from './slide-issues.js'
 import { EmptyCaptionError } from '../services/vlm.js'
 
@@ -134,7 +135,10 @@ export async function renderSlides(data: Buffer, count: number, selected: number
   const blocked = await blockedReason(data).catch(() => 'invalid_package' as const)
   check()
   if (blocked) return failed(blocked)
-  const pdf = await convertPdf(data, options, run)
+  const socket = process.env.ECHO_SLIDE_RENDER_SOCKET
+  const pdf = socket && run === convert
+    ? await convertWithWorker(socket, data, options.signal)
+    : await convertPdf(data, options, run)
   check()
   if (typeof pdf === 'string') return failed(pdf)
   const parser = await openPdf(pdf).catch(() => undefined)

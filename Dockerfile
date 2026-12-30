@@ -2,7 +2,8 @@ FROM node:22-bookworm-slim AS builder
 
 ARG ECHO_DEBIAN_MIRROR
 RUN if [ -n "$ECHO_DEBIAN_MIRROR" ]; then \
-      sed -i "s|http://deb.debian.org|${ECHO_DEBIAN_MIRROR%/}|g" \
+      mirror="${ECHO_DEBIAN_MIRROR%/}"; \
+      sed -i "s|http://deb.debian.org|${mirror%/debian}|g" \
         /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get update \
@@ -39,7 +40,8 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 RUN if [ -n "$ECHO_DEBIAN_MIRROR" ]; then \
-      sed -i "s|http://deb.debian.org|${ECHO_DEBIAN_MIRROR%/}|g" \
+      mirror="${ECHO_DEBIAN_MIRROR%/}"; \
+      sed -i "s|http://deb.debian.org|${mirror%/debian}|g" \
         /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get update \

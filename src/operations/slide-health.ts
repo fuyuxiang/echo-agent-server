@@ -58,7 +58,8 @@ export function createSlideHealth(enabled: boolean, run = probe) {
     return pending
   }
   function current() {
-    if (enabled && (!state.checkedAt || Date.now() - state.checkedAt >= 10 * 60_000)) void check()
+    const ttl = state.code === 'worker_busy' ? 15_000 : 10 * 60_000
+    if (enabled && (!state.checkedAt || Date.now() - state.checkedAt >= ttl)) void check()
     return state
   }
   return { current, check }
