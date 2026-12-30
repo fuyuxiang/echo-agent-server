@@ -208,6 +208,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    mentionIds:z.array(z.union([z.literal('echo'),z.string().uuid()])).max(64).default([]),
    replyTo:z.string().uuid().optional(),attachmentIds:z.array(z.string().uuid()).max(12).optional(),
    echoRequest:echoRequest.optional(),
+   reviewInput:z.object({revision:z.number().int().positive(),gatewayRevision:z.number().int().positive()}).strict().optional(),
    files:z.array(chatFileInput).max(10).optional(),
    references:z.array(z.object({kind:z.enum(['message','document','task','decision']),id:z.string().uuid(),title:z.string().max(500).optional()}).strict()).max(20).optional()
   }).strict().refine(v=>Boolean(v.text||v.attachmentIds?.length||v.files?.length||v.references?.length)).parse(req.body)

@@ -819,6 +819,39 @@ describe('opt-in Echo answers', () => {
     expect(vi.mocked(callStructuredChat).mock.calls.filter(c=>c[2].system.startsWith('你是当前项目的 Echo'))).toHaveLength(1)
   })
 
+  it('shares only the opted-in analysis text with one named expert without memory or handoff', async () => {
+    const id = (await project()).id, path = conversation(id), expert = randomUUID(), other = randomUUID()
+    await invite(id,'colleague')
+    for (const [key,name] of [[expert,'核对'],[other,'编辑']]) {
+      await request('owner','PUT',path+'/experts/'+key,{name,mode:'mention'})
+    }
+    await request('owner','POST',path,{clientRequestId:randomUUID(),text:'PRIVATE_HISTORY'})
+    app.deps.vlmClient = {configured:true,model:'test',caption:vi.fn(async ()=>'RAW_DETAIL')}
+    vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'VISIBLE_ANALYSIS'})
+    const sent = await request('owner','POST',path,{...draft(),files:[image]})
+    const parent = await answer(path,sent.json().data.id)
+    expect((await request('owner','GET',path)).json().data.expertAnalysisReview).toBe(true)
+    const review = {clientRequestId:randomUUID(),replyTo:parent.id,text:'请核对',mentionIds:[expert],
+      reviewInput:{revision:parent.revision,gatewayRevision:1}}
+    expect((await request('colleague','POST',path,review)).statusCode).toBe(403)
+    expect((await request('owner','POST',path,{...review,mentionIds:[other,expert]})).statusCode).toBe(400)
+    expect((await request('owner','POST',path,{...review,reviewInput:{...review.reviewInput,revision:42}})).statusCode).toBe(409)
+    vi.mocked(callStructuredChat).mockClear().mockResolvedValue({text:'意见',citationIds:[],memory:'不应记住',mentionExpertId:other})
+    const res = await request('owner','POST',path,review)
+    expect(res.statusCode).toBe(200)
+    await vi.waitFor(async () => {
+      const data = (await request('owner','GET',path)).json().data
+      expect(data.messages).toContainEqual(expect.objectContaining({text:'意见',author:expect.objectContaining({id:expert}),
+        attachmentAnalysis:true, mentions:[]}))
+    },{timeout:5000})
+    const reviews = vi.mocked(callStructuredChat).mock.calls.filter(c => c[2].user.includes('VISIBLE_ANALYSIS') || c[2].system.includes('专业顾问'))
+    expect(reviews.map(c=>c[2].system)).toHaveLength(1)
+    const prompt = reviews[0][2].user
+    expect(prompt).toContain('VISIBLE_ANALYSIS')
+    expect(prompt).not.toMatch(/RAW_DETAIL|PRIVATE_HISTORY/)
+    expect(db.prepare('SELECT count(*) FROM project_chat_expert_memories').pluck().get()).toBe(0)
+  })
+
   it('does not feed attachment-derived replies into an expert on the same thread', async () => {
     const path = conversation((await project()).id)
     const expert = randomUUID()
