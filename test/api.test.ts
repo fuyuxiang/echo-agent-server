@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import * as slides from '../src/kb/parsers/slide-render.js'
 import type { FastifyInstance } from 'fastify'
 import { openDb, type DB } from '../src/db/index.js'
 import { testConfig, type Config } from '../src/config.js'
@@ -483,6 +484,36 @@ describe('模型配置', () => {
 })
 
 describe('健康检查', () => {
+  it('PPT 自检独立于服务存活，未启用时不启动转换，只有管理员可请求', async () => {
+    const { app, db } = await setup({ projectEchoAnalysis: false })
+    try {
+      const path = '/api/v1/admin/slide-render/check'
+      const health = (await app.inject({ url:'/api/v1/health' })).json()
+      expect(health).toMatchObject({ok:true, slideRender:{status:'disabled', checkedAt:null}})
+      expect((await app.inject({method:'POST', url:path})).statusCode).toBe(401)
+      const member = bearer((await login(app,'alice','alice-password')).accessToken)
+      expect((await app.inject({method:'POST', url:path, headers:member})).statusCode).toBe(403)
+      const headers = bearer((await login(app,'admin','admin-password')).accessToken)
+      expect((await app.inject({method:'POST', url:path, headers})).json().data).toEqual(health.slideRender)
+      expect((await app.inject({url:'/api/v1/admin/system', headers})).json().data.slideRender).toEqual(health.slideRender)
+    } finally { await app.close(); db.close() }
+  })
+
+  it('启用后可在管理员复检和公开健康检查中看到同一转换失败原因', async () => {
+    const { app, db } = await setup({ projectEchoAnalysis: true, projectEchoDocuments: true })
+    const render = vi.spyOn(slides, 'renderSlides').mockImplementation(async (_data, _count, _pages, opts) => {
+      opts.onSlideFailure?.('sandbox_denied')
+      return new Map()
+    })
+    try {
+      const headers = bearer((await login(app, 'admin', 'admin-password')).accessToken)
+      const result = (await app.inject({ method: 'POST', url: '/api/v1/admin/slide-render/check', headers })).json().data
+      expect(result).toMatchObject({ status: 'unavailable', code: 'sandbox_denied', checkedAt: expect.any(Number) })
+      expect((await app.inject({ url: '/api/v1/health' })).json()).toMatchObject({ ok: true, slideRender: result })
+      expect(render).toHaveBeenCalledTimes(1)
+    } finally { render.mockRestore(); await app.close(); db.close() }
+  })
+
   it('返回 schema 版本', async () => {
     const { app } = await setup()
     const res = await app.inject({ method: 'GET', url: '/api/v1/health' })
