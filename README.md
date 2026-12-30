@@ -42,7 +42,7 @@ Echo Agent 企业组织记忆服务端。仓库包含 Fastify API、SQLite 数�
 
 群文件每条新上传合计最多 5 MiB。每轮最多选择 10 项，普通文件处理限时 120 秒，全文 210 秒，合计最多 12 张图片或渲染页，交给最终回答的附件内容最多 24,000 字。普通问答优先选择相关片段。全文模式对超长内容每份最多处理 144,000 字，分批摘录并核对原文，缺失片段在回复中列出。格式另有限制。所有模型调用沿用项目授权、用量统计及限额。
 
-PPTX 在前 200 张幻灯片中按可见页顺序提取结构，跳过隐藏页与备注。整页渲染需下方可选的隔离环境，未能渲染时尝试识别可关联的内嵌图。PDF 默认读取前 100 页文字及前 12 页图像。若需补看图片，请重新选择原附件并指定范围，例如“请读第 13 到 24 页”。PPTX 和 PDF 单次指定范围最多 100 页。另支持 DOCX、XLSX、CSV、TXT 和 MD。使用独立视觉服务时需核对描述质量，GIF 首帧转换依赖 ffmpeg。
+PPTX 在前 200 张幻灯片中按可见页顺序提取结构，跳过隐藏页与备注。普通提问优先渲染含图片或图表的页面。勾选「逐项分析」、指定页码或要求按页、逐页、整页或版式检查时，也会渲染范围内的非空文字页。整页渲染需下方的隔离环境，未能渲染时尝试识别可关联的内嵌图，并按页说明原因。PDF 默认读取前 100 页文字及前 12 页图像。若需补看图片，请重新选择原附件并指定范围，例如“请读第 13 到 24 页”。PPTX 和 PDF 单次指定范围最多 100 页。另支持 DOCX、XLSX、CSV、TXT 和 MD。使用独立视觉服务时需核对描述质量，GIF 首帧转换依赖 ffmpeg。
 
 表格默认保留单元格位置和原值。CSV 使用 UTF-8，最多 512 KiB、500 条记录、128 列。显式上传的项目 CSV 资料按文本扫描，按表格索引，超限请拆分。群内 XLSX 最多读 32 张可见表、10,000 个可见单元格和 24,000 字。请求合计时以首行为列名，按每张表的可见明细重算最多 12 个完整数值列。仅支持普通十进制和覆盖整个连续明细区的简单 SUM 合计行。不会执行任意公式、按条件筛选或换算混合单位。
 
@@ -99,7 +99,8 @@ node --env-file=.env --import tsx src/server.ts
 | `ECHO_CORS_ORIGINS` | 跨域白名单；留空只允许同源。 |
 | `ECHO_COOKIE_SECURE` | HTTPS 部署保持默认 `true`；纯 HTTP 内网入口必须显式设为 `false`，否则刷新 cookie 会被浏览器丢弃。 |
 | `ECHO_TRUST_PROXY_HOPS` | Fastify 前可信反向代理层数；直连为 `0`，单层 Nginx/Caddy 为 `1`。不要填写不受控的代理层数。 |
-| `ECHO_SLIDE_RENDER` | Docker 可选构建参数，默认 0。构建时设置 `--build-arg ECHO_SLIDE_RENDER=1` 安装 bubblewrap、LibreOffice Impress 和 Noto CJK 字体。需允许非特权用户命名空间。隔离失败、存在外链、页数不符或转换超过 25 秒时只做结构和允许的内嵌图片分析。 |
+| `ECHO_SLIDE_RENDER_SOCKET` | Compose 叠加 `deploy/docker-compose.slide-render.yml` 后自动注入，主服务通过专用 Unix 套接字连接无网的 `slide-renderer`。连接失败时保留结构解析和允许的内嵌图识别。 |
+| `ECHO_SLIDE_RENDER` | 旧版可选构建参数，默认 0。仅在已验证支持非特权用户命名空间的容器内安装本机转换工具，独立渲染容器无需设置。 |
 | `ECHO_SOFFICE_PATH` | macOS 本地验证可指定受信任的 LibreOffice 可执行文件，默认使用 `/Applications/LibreOffice.app/Contents/MacOS/soffice`，通过 sandbox-exec 禁用联网。 |
 | `ECHO_DEBIAN_MIRROR` | Dockerfile 构建参数；受限网络下替换 Debian 源地址，例如 `http://mirrors.aliyun.com/debian`。 |
 | `ECHO_DISABLE_LOGIN_THROTTLE` | 仅 `eval`/CI 用，设为 `1` 关闭登录限流；生产保持默认关闭。 |
@@ -108,6 +109,8 @@ node --env-file=.env --import tsx src/server.ts
 JWT、主密钥和管理员密码均支持对应的 `*_FILE`，用于 Docker/Kubernetes secrets。完整字段见 [.env.example](.env.example) 与 [.env.production.example](.env.production.example)。
 
 ## Docker 生产部署
+
+已运行的项目群要升级 PPTX 整页渲染，请按[项目群服务端升级说明](docs/echo-project-deployment.md)操作。下面是新装基础服务的示例。启用整页渲染后，在原 Compose 参数最后保留 `-f deploy/docker-compose.slide-render.yml`。检查 `/api/v1/health` 的 `slideRender.status` 为 `ready`，管理员也可在「系统管理 → 运行与备份」立即自检。
 
 Compose 从当前目录的 `.env` 读取完整服务端配置；`.env.production` 仅提供 Compose 变量（域名、端口、镜像源等）。`.env` 中的 JWT、主密钥和管理员密码应保持注释，由 `deploy/secrets/` 提供；直接填写的值会优先于 secret 文件。更新服务时应同步完整的 `.env` 文件并重新创建容器。
 
