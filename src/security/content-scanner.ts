@@ -1,3 +1,4 @@
+import { CHAT_OFFICE_LIMIT } from '../documents/core/limits.js'
 import net from 'node:net'
 import { Readable } from 'node:stream'
 import JSZip from 'jszip'
@@ -36,7 +37,7 @@ const XLSX_WORKBOOK_MIME = 'application/vnd.openxmlformats-officedocument.spread
 const MAX_SKILL_FILE_BYTES = 20 * 1024 * 1024
 const MAX_SKILL_WORKBOOK_PARTS = 1000
 
-export const CHAT_OFFICE_LIMIT = { bytes: 32 * 1024 * 1024, parts: 2000 } as const
+export { CHAT_OFFICE_LIMIT }
 
 interface OfficeScanBudget {
   bytes: number
