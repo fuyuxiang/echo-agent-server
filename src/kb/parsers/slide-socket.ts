@@ -11,12 +11,12 @@ const failures: Record<number, SlideIssue> = {
 }
 
 // Only the deployment chooses this socket. No URLs, user-supplied paths or redirects.
-export async function convertWithWorker(socketPath: string, data: Buffer, signal: AbortSignal): Promise<Buffer | SlideIssue> {
+export async function convertWithWorker(socketPath: string, data: Buffer, signal: AbortSignal, format: 'pptx' | 'docx' = 'pptx'): Promise<Buffer | SlideIssue> {
   if (!isAbsolute(socketPath)) return 'worker_unavailable'
   const timeout = AbortSignal.timeout(30_000)
   return new Promise<Buffer | SlideIssue>(resolve => {
     const req = request({
-      socketPath, path: '/convert', method: 'POST', agent,
+      socketPath, path: format === 'docx' ? '/convert/word' : '/convert', method: 'POST', agent,
       signal: AbortSignal.any([signal, timeout]),
       headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': data.length }
     }, res => {

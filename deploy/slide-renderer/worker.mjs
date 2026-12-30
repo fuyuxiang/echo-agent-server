@@ -12,16 +12,18 @@ const socket = '/run/echo-slides/render.sock'
 const maxInput = 5 * 1024 * 1024
 const maxOutput = 32 * 1024 * 1024
 
-async function convert(input, signal, { office = '/usr/bin/soffice', tmp = '/tmp', timeoutMs = 25_000 }) {
+async function convert(input, word, signal, { office = '/usr/bin/soffice', tmp = '/tmp', timeoutMs = 25_000 }) {
+  const source = word ? 'body.docx' : 'deck.pptx'
   const dir = await mkdtemp(join(await realpath(tmp), 'slides-'))
   try {
-    await writeFile(join(dir, 'deck.pptx'), input, { mode: 0o600 })
+    await writeFile(join(dir, source), input, { mode: 0o600 })
     signal.throwIfAborted()
     const child = spawn(office, [
       '-env:UserInstallation=' + pathToFileURL(join(dir, 'profile')).href,
       '--headless', '--norestore', '--nodefault', '--nofirststartwizard', '--convert-to',
-      'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"false"},"ExportNotesPages":{"type":"boolean","value":"false"}}',
-      '--outdir', dir, join(dir, 'deck.pptx')
+      word ? 'pdf:writer_pdf_Export:{"ExportNotes":{"type":"boolean","value":"false"},"ExportNotesInMargin":{"type":"boolean","value":"false"}}'
+        : 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"false"},"ExportNotesPages":{"type":"boolean","value":"false"}}',
+      '--outdir', dir, join(dir, source)
     ], {
       cwd: dir, detached: true, stdio: 'ignore',
       env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', SAL_USE_VCLPLUGIN: 'svp', HOME: dir, TMPDIR: dir }
@@ -45,7 +47,7 @@ async function convert(input, signal, { office = '/usr/bin/soffice', tmp = '/tmp
       signal.removeEventListener('abort', kill)
     }
     signal.throwIfAborted()
-    const file = await open(join(dir, 'deck.pdf'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
+    const file = await open(join(dir, word ? 'body.pdf' : 'deck.pdf'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
     if (!file) return 422
     try {
       const stat = await file.stat()
@@ -62,7 +64,8 @@ export function createSlideServer(options = {}) {
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000, connectionsCheckingInterval: 1000 }, async (req, res) => {
     res.setHeader('Connection', 'close')
     const reject = code => res.writeHead(code, { 'Content-Length': 0 }).end()
-    if (req.method !== 'POST' || req.url !== '/convert') return reject(404)
+    const word = req.url === '/convert/word'
+    if (req.method !== 'POST' || (!word && req.url !== '/convert')) return reject(404)
     if (req.headers['content-type'] !== 'application/octet-stream') return reject(415)
     const length = Number(req.headers['content-length'])
     if (!Number.isInteger(length) || length < 1) return reject(400)
@@ -74,7 +77,7 @@ export function createSlideServer(options = {}) {
     try {
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)
-      const result = await convert(Buffer.concat(chunks, length), controller.signal, options)
+      const result = await convert(Buffer.concat(chunks, length), word, controller.signal, options)
       if (typeof result === 'number') return reject(result)
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': result.length }).end(result)
     } catch (error) {

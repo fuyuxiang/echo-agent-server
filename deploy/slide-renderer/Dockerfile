@@ -5,7 +5,7 @@ RUN if [ -n "$ECHO_DEBIAN_MIRROR" ]; then \
       sed -i "s|http://deb.debian.org|${mirror%/debian}|g" /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends libreoffice-impress fonts-noto-cjk \
+    && apt-get install -y --no-install-recommends libreoffice-impress libreoffice-writer fonts-noto-cjk fonts-liberation2 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o node -g node -m 0700 /run/echo-slides
 

@@ -20,6 +20,15 @@ describe.skipIf(process.platform === 'win32')('PPTX conversion socket', () => {
 set -eu
 test "$HOME" = "$PWD" && test "$TMPDIR" = "$PWD"
 test "$1" = "-env:UserInstallation=file://$PWD/profile"
+if [ -f body.docx ]; then
+  test ! -f deck.pptx
+  test "$(cat body.docx)" = "sanitized"
+  case "$*" in
+    *"writer_pdf_Export"*"ExportNotes"*"false"*) printf '%%PDF-1.7 writer' > body.pdf ;;
+    *) exit 1 ;;
+  esac
+  exit
+fi
 case "$(cat deck.pptx)" in
   hang) echo $$ > ../../started; exec sleep 30 ;;
   fail) exit 1 ;;
@@ -61,6 +70,12 @@ esac
     expect((await convert('', {}).result).status).toBe(400)
     expect((await convert('x', { 'Content-Type': 'text/plain' }).result).status).toBe(415)
     expect((await convert('x', { 'Content-Length': '5242881' }).result).status).toBe(413)
+    expect(await readdir(jobs)).toEqual([])
+  })
+
+  it('isolates Writer on a separate fixed endpoint and keeps Impress unchanged', async () => {
+    expect(await convert('sanitized', {}, '/convert/word').result).toMatchObject({ status: 200, body: '%PDF-1.7 writer' })
+    expect(await convert('sanitized').result).toMatchObject({ status: 200, body: '%PDF-1.7 mock' })
     expect(await readdir(jobs)).toEqual([])
   })
 
