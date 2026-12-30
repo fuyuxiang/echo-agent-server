@@ -104,3 +104,13 @@ it('未注入服务时不从旧环境变量恢复已删除的配置', () => {
     vi.unstubAllEnvs()
   }
 })
+
+it('checks the request cancellation signal before sending vision data', async () => {
+  const fetchMock = vi.fn(async () => Response.json({caption:'不应发送'}))
+  vi.stubGlobal('fetch',fetchMock)
+  try {
+    const client = createVlmClient(testConfig({vlmUrl:'https://vision.invalid'}))
+    await expect(client.caption(Buffer.of(1),'image/png','识图',100,AbortSignal.abort())).rejects.toThrow()
+    expect(fetchMock).not.toHaveBeenCalled()
+  } finally {vi.unstubAllGlobals()}
+})

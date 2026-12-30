@@ -16,6 +16,8 @@ import { spawn } from 'node:child_process'
 
 const CAPTION_PROMPT = '请用中文客观描述图片中的可见内容，并准确抄录清晰可读的文字。不要猜测看不清的内容。'
 
+export class EmptyCaptionError extends Error {}
+
 function responseText(value: unknown): string {
   if (typeof value === 'string') return value.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '').trim()
   if (Array.isArray(value)) return value.map((part) =>
@@ -24,7 +26,7 @@ function responseText(value: unknown): string {
   return ''
 }
 
-async function imageForChat(buf: Buffer, mime: string): Promise<{ bytes: Buffer; mime: string }> {
+export async function imageForChat(buf: Buffer, mime: string, signal?: AbortSignal): Promise<{ bytes: Buffer; mime: string }> {
   if ((mime === 'image/png' || mime === 'image/jpeg') && buf.length <= 8 * 1024 * 1024) {
     return { bytes: buf, mime }
   }
@@ -33,7 +35,7 @@ async function imageForChat(buf: Buffer, mime: string): Promise<{ bytes: Buffer;
       '-v', 'error', '-i', 'pipe:0', '-frames:v', '1',
       '-vf', 'scale=1600:1600:force_original_aspect_ratio=decrease,format=yuvj420p',
       '-q:v', '4', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'
-    ], { stdio: ['pipe', 'pipe', 'pipe'] })
+    ], { stdio: ['pipe', 'pipe', 'pipe'], signal })
     const parts: Buffer[] = []
     let size = 0
     let stderr = ''
@@ -58,7 +60,7 @@ export interface VlmClient {
   /** 是否已配置远端服务。用于 health 端点与诊断。 */
   readonly configured: boolean
   readonly model: string | null
-  caption(buf: Buffer, mime: string, prompt?: string, maxTokens?: number): Promise<string>
+  caption(buf: Buffer, mime: string, prompt?: string, maxTokens?: number, signal?: AbortSignal): Promise<string>
 }
 
 export function createVlmClient(
@@ -73,8 +75,10 @@ export function createVlmClient(
     return {
       configured: true,
       model: chat.model,
-      async caption(buf: Buffer, mime: string, prompt = CAPTION_PROMPT, maxTokens = 1200): Promise<string> {
-        const image = await imageForChat(buf, mime)
+      async caption(buf: Buffer, mime: string, prompt = CAPTION_PROMPT, maxTokens = 1200, signal?: AbortSignal): Promise<string> {
+        signal?.throwIfAborted()
+        const image = await imageForChat(buf, mime, signal)
+        signal?.throwIfAborted()
         const res = await meteredFetch(`${chat.baseUrl}/chat/completions`, {
           method: 'POST',
           headers: {
@@ -90,12 +94,14 @@ export function createVlmClient(
               { type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.bytes.toString('base64')}` } }
             ] }]
           }),
-          signal: AbortSignal.timeout(90_000)
-        }, {source:'vision',model:chat.model ?? 'vision'})
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000)
+        }, {source:'vision', model:chat.model ?? 'vision', units:{inputImages:1},
+          // Reserve a page and its prompt, never the transport's Base64 character count.
+          estimatedTokens: 4096 + Buffer.byteLength(prompt) + maxTokens})
         if (!res.ok) throw new Error(`主模型图片理解 API ${res.status}: ${(await res.text()).slice(0, 200)}`)
         const data = await res.json() as { choices?: Array<{ message?: { content?: unknown } }> }
         const text = responseText(data.choices?.[0]?.message?.content)
-        if (!text) throw new Error('主模型图片理解返回空文本')
+        if (!text) throw new EmptyCaptionError('主模型图片理解返回空文本')
         return text
       }
     }
@@ -111,21 +117,22 @@ export function createVlmClient(
   return {
     configured: true,
     model: model ?? null,
-    async caption(buf: Buffer, mime: string, _prompt?: string): Promise<string> {
+    async caption(buf: Buffer, mime: string, _prompt?: string, maxTokens = 300, signal?: AbortSignal): Promise<string> {
+      signal?.throwIfAborted()
       const form = new FormData()
       form.append('image', new Blob([new Uint8Array(buf)], { type: mime }), `image.${mime.split('/')[1] ?? 'png'}`)
-      form.append('max_tokens', '300')
+      form.append('max_tokens', String(maxTokens))
       form.append('lang', 'zh')
       if (model) form.append('model', model)
       const res = await meteredFetch(url, {
         method: 'POST',
         headers: key ? { authorization: `Bearer ${key}` } : {},
-        body: form
-      }, {source:'vision',model:cfg?.vlmModel??'vision'})
+        body: form, signal
+      }, {source:'vision',model:cfg?.vlmModel??'vision',units:{inputImages:1}})
       if (!res.ok) throw new Error(`vlm API ${res.status}`)
       const j = (await res.json()) as { caption?: string; text?: string }
       const text = (j.caption ?? j.text ?? '').trim()
-      if (!text) throw new Error('vlm returned empty caption')
+      if (!text) throw new EmptyCaptionError('vlm returned empty caption')
       return text
     }
   }

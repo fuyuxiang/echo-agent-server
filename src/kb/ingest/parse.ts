@@ -3,7 +3,7 @@ import type { Block } from './chunk.js'
 import type { SourceType } from '../types.js'
 import { textParser } from '../parsers/text.js'
 import { docxParser } from '../parsers/docx.js'
-import { pptxParser } from '../parsers/pptx.js'
+import { readPresentation, type SlideStatus } from '../parsers/pptx.js'
 import { xlsxParser } from '../parsers/xlsx.js'
 import { imageCaptionParser, createImageCaptionParser } from '../parsers/image.js'
 // pdfParser 依赖 pdf-parse/pdfjs-dist（要求 Node 18+）。改为按需加载，
@@ -18,6 +18,8 @@ export interface ParseResult {
   blocks: Block[]
   /** 源文档页数,用于摄取后置校验(扫描件识别)。未知则 null。 */
   pageCount: number | null
+  pages?: SlideStatus[]
+  skipped?: number
 }
 
 /**
@@ -121,6 +123,8 @@ export async function parseDocument(
   services?: {
     ocrClient?: OcrClient
     vlmClient?: VlmClient
+    /** 仅显式获准后传入，不能从通用图片服务推断 Office 图片分析权限。 */
+    describe?: (data: Buffer, mime: string) => Promise<string>
     transcriptionClient?: TranscriptionClient
   }
 ): Promise<ParseResult> {
@@ -142,13 +146,8 @@ export async function parseDocument(
       return { blocks: units.map(unitToBlock), pageCount: null }
     }
     case 'pptx': {
-      const units = await pptxParser.parse(buf, { docId, fileName })
-      return {
-        blocks: units.map(unitToBlock),
-        pageCount: new Set(units.map((u) =>
-          u.location.kind === 'page_section' ? u.location.page : 0
-        )).size || null
-      }
+      const { units, pages, skipped } = await readPresentation(buf, { check() {}, describe: services?.describe })
+      return { blocks: units.map(unitToBlock), pageCount: pages.length, pages, skipped }
     }
     case 'xlsx': {
       const units = await xlsxParser.parse(buf, { docId, fileName })

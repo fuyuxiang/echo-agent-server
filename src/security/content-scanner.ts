@@ -36,7 +36,9 @@ const XLSX_WORKBOOK_MIME = 'application/vnd.openxmlformats-officedocument.spread
 const MAX_SKILL_FILE_BYTES = 20 * 1024 * 1024
 const MAX_SKILL_WORKBOOK_PARTS = 1000
 
-interface WorkbookScanBudget {
+export const CHAT_OFFICE_LIMIT = { bytes: 32 * 1024 * 1024, parts: 2000 } as const
+
+interface OfficeScanBudget {
   bytes: number
   parts: number
 }
@@ -87,18 +89,20 @@ function detectedMime(data: Buffer, sourceType: string): string | null {
   return null
 }
 
-async function inspectWorkbookContents(
+async function inspectOfficeContents(
   data: Buffer,
-  budget: WorkbookScanBudget,
-  findings: ScanFinding[]
+  budget: OfficeScanBudget,
+  findings: ScanFinding[],
+  skill: boolean
 ): Promise<boolean> {
-  // JSZip's CRC check inflates every entry. Bound actual decompression before
-  // running it on an archive nested inside a Skill.
+  // Bound the actual bytes before JSZip's CRC check inflates every entry.
+  const limitCode = skill ? 'SKILL_WORKBOOK_SCAN_LIMIT' : 'OFFICE_SCAN_LIMIT'
+  const label = skill ? 'Skill 内的 Excel 模板' : 'Office 文件'
   const zip = await JSZip.loadAsync(data)
   const entries = Object.values(zip.files)
   budget.parts -= entries.length
   if (budget.parts < 0) {
-    findings.push(finding('SKILL_WORKBOOK_SCAN_LIMIT', 'high', 'Skill 内的 Excel 模板文件条目超出安全扫描上限'))
+    findings.push(finding(limitCode, 'high', label + '条目超出安全扫描上限'))
     return false
   }
   for (const entry of entries) {
@@ -108,7 +112,7 @@ async function inspectWorkbookContents(
     for await (const chunk of new Readable().wrap(entry.nodeStream('nodebuffer'))) {
       budget.bytes -= chunk.length
       if (budget.bytes < 0) {
-        findings.push(finding('SKILL_WORKBOOK_SCAN_LIMIT', 'high', 'Skill 内的 Excel 模板解压后超出安全扫描上限', entry.name))
+        findings.push(finding(limitCode, 'high', label + '解压后超出安全扫描上限', entry.name))
         return false
       }
       if (!detected) {
@@ -139,11 +143,12 @@ async function inspectOffice(
   data: Buffer,
   sourceType: string,
   findings: ScanFinding[],
-  workbookBudget?: WorkbookScanBudget
+  budget: OfficeScanBudget,
+  skill = false
 ): Promise<void> {
   let zip: JSZip
   try {
-    if (workbookBudget && !await inspectWorkbookContents(data, workbookBudget, findings)) return
+    if (!await inspectOfficeContents(data, budget, findings, skill)) return
     zip = await JSZip.loadAsync(data, { checkCRC32: true })
   } catch {
     findings.push(finding('DOC_ARCHIVE_INVALID', 'critical', 'Office 文件的 ZIP 结构无效'))
@@ -151,7 +156,7 @@ async function inspectOffice(
   }
   const names = Object.keys(zip.files)
   const expected = OOXML_ROOT[sourceType]
-  if (workbookBudget ? !await hasXlsxWorkbook(zip)
+  if (skill ? !await hasXlsxWorkbook(zip)
     : !zip.file('[Content_Types].xml') || !names.some((name) => name.startsWith(expected))) {
     findings.push(finding('MIME_MISMATCH', 'critical', `文件内容与 ${sourceType} 扩展名不匹配`))
   }
@@ -294,7 +299,8 @@ async function commonReport(
 export async function scanDocument(
   data: Buffer,
   sourceType: string,
-  cfg: Config
+  cfg: Config,
+  source: 'document' | 'chat' = 'document'
 ): Promise<ScanReport> {
   const findings: ScanFinding[] = []
   const mime = detectedMime(data, sourceType)
@@ -305,7 +311,8 @@ export async function scanDocument(
   } else if (sourceType === 'pdf') {
     inspectPdf(data, findings)
   } else if (sourceType in OOXML_ROOT) {
-    await inspectOffice(data, sourceType, findings)
+    const budget = source === 'chat' ? { ...CHAT_OFFICE_LIMIT } : { bytes: cfg.maxUploadBytes, parts: 10000 }
+    await inspectOffice(data, sourceType, findings, budget)
   }
   return commonReport('document', data, mime ?? 'application/octet-stream', findings, cfg)
 }
@@ -358,7 +365,7 @@ export async function scanSkillPackage(data: Buffer, cfg: Config): Promise<ScanR
         findings.push(finding('MIME_MISMATCH', 'critical', '文件内容与 xlsx 扩展名不匹配', entry.name))
       } else {
         const workbookFindings: ScanFinding[] = []
-        await inspectOffice(bytes, 'xlsx', workbookFindings, workbookBudget)
+        await inspectOffice(bytes, 'xlsx', workbookFindings, workbookBudget, true)
         for (const item of workbookFindings) {
           findings.push({ ...item, path: item.path ? `${entry.name}/${item.path}` : entry.name })
         }

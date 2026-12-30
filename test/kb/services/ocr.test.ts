@@ -45,7 +45,7 @@ describe('OCR cfg 注入', () => {
     })
     expect(c.configured).toBe(true)
     await expect(c.extractFromImage(Buffer.from('page'))).resolves.toBe('表格第一行')
-    expect(caption).toHaveBeenCalledWith(Buffer.from('page'), 'image/png', expect.stringContaining('逐字识别'), 4096)
+    expect(caption).toHaveBeenCalledWith(Buffer.from('page'), 'image/png', expect.stringContaining('逐字识别'), 4096, undefined)
   })
 
   it('空白页不把模型的说明文字索引为文档内容', async () => {
@@ -67,4 +67,17 @@ it('未注入服务时不从旧环境变量恢复已删除的配置', () => {
   } finally {
     vi.unstubAllEnvs()
   }
+})
+
+it('preserves JPEG input when calling standalone OCR and cancels revoked requests', async () => {
+  const fetchMock = vi.fn(async (_url:string,_init:RequestInit) => Response.json({text:'内容'}))
+  vi.stubGlobal('fetch',fetchMock)
+  try {
+    const client = createOcrClient(testConfig({ocrUrl:'https://ocr.invalid'}))
+    await client.extractFromImage(Buffer.of(1),'image/jpeg')
+    const form = fetchMock.mock.calls[0][1].body as FormData
+    expect((form.get('file') as File).type).toBe('image/jpeg')
+    await expect(client.extractFromImage(Buffer.of(2),'image/jpeg',AbortSignal.abort())).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  } finally {vi.unstubAllGlobals()}
 })

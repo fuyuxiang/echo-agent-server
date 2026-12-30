@@ -7,7 +7,7 @@ const OCR_PROMPT = '请逐字识别这张文档页面上的文字和表格，按
 export interface OcrClient {
   /** 是否已配置远端服务。用于 health 端点与诊断。 */
   readonly configured: boolean
-  extractFromImage(buf: Buffer): Promise<string>
+  extractFromImage(buf: Buffer, mime?: string, signal?: AbortSignal): Promise<string>
 }
 
 /**
@@ -24,8 +24,8 @@ export function createOcrClient(cfg?: Config, warn?: (m: string) => void, vlm?: 
   if (!url && vlm?.configured) {
     return {
       configured: true,
-      async extractFromImage(buf): Promise<string> {
-        const text = (await vlm.caption(buf, 'image/png', OCR_PROMPT, 4096)).trim()
+      async extractFromImage(buf, mime = 'image/png', signal): Promise<string> {
+        const text = (await vlm.caption(buf, mime, OCR_PROMPT, 4096, signal)).trim()
         if (/^(?:【无可识别文字】|\[NO_TEXT\]|没有(?:发现|看到|可识别|清晰可读).*文字|我没有看到您上传的文档图像)/.test(text)) return ''
         return text
       }
@@ -40,13 +40,14 @@ export function createOcrClient(cfg?: Config, warn?: (m: string) => void, vlm?: 
   }
   return {
     configured: true,
-    extractFromImage: async (buf: Buffer): Promise<string> => {
+    extractFromImage: async (buf: Buffer, mime = 'image/png', signal): Promise<string> => {
+      signal?.throwIfAborted()
       const form = new FormData()
-      form.append('file', new Blob([new Uint8Array(buf)]), 'page.png')
+      form.append('file', new Blob([new Uint8Array(buf)], { type: mime }), 'page.' + mime.split('/')[1])
       const res = await meteredFetch(url, {
         method: 'POST',
         headers: key ? { authorization: `Bearer ${key}` } : {},
-        body: form
+        body: form, signal
       }, {source:'ocr',model:'ocr',units:{inputImages:1}})
       if (!res.ok) {await res.body?.cancel();throw new Error(`ocr API ${res.status}`)}
       const j = (await res.json()) as { text: string }

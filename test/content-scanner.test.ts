@@ -3,6 +3,7 @@ import JSZip from 'jszip'
 import { createServer } from 'node:net'
 import { testConfig } from '../src/config.js'
 import { probeAntivirus, scanDocument, scanSkillPackage } from '../src/security/content-scanner.js'
+import { scanChatFiles } from '../src/projects/conversation-files.js'
 
 const cfg = testConfig()
 
@@ -140,4 +141,30 @@ describe('发布前技术扫描', () => {
     expect(report.findings.map(f=>f.code)).toEqual(expect.arrayContaining(['SKILL_DANGEROUS_COMMAND','EICAR_TEST_SIGNATURE']))
   })
 
+})
+describe('Office 解析前的解压限制', () => {
+  it('在 CRC 校验前限制群文件实际展开总量，普通资料仍按自己的上限扫描', async () => {
+    const zip = new JSZip()
+    zip.file('[Content_Types].xml', '<Types/>')
+    zip.file('ppt/presentation.xml', '<p:presentation/>')
+    const sheet = Buffer.alloc(1024 * 1024)
+    for (let i = 0; i < 32; i++) zip.file('ppt/media/image' + i + '.png', sheet)
+    const data = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 1 } })
+    const result = await scanDocument(data, 'pptx', cfg, 'chat')
+    expect(result.status).toBe('failed')
+    expect(result.findings.map(f => f.code)).toContain('OFFICE_SCAN_LIMIT')
+    expect((await scanDocument(data, 'pptx', cfg)).status).toBe('passed')
+  }, 15000)
+
+  it('拒绝包含超量零字节条目的聊天文档', async () => {
+    const zip = new JSZip()
+    zip.file('[Content_Types].xml', '<Types/>')
+    for (let i = 0; i < 2000; i++) zip.file('word/empty-' + i + '.xml', '')
+    const result = await scanDocument(await zip.generateAsync({type:'nodebuffer'}), 'docx', cfg, 'chat')
+    expect(result.status).toBe('failed')
+    expect(result.findings.map(f => f.code)).toContain('OFFICE_SCAN_LIMIT')
+    const file = { name: '过多部件.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      base64: await zip.generateAsync({type:'base64'}) }
+    await expect(scanChatFiles([file], cfg)).rejects.toThrow(/32 MiB、2000 项/)
+  })
 })
