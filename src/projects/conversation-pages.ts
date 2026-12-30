@@ -4,9 +4,9 @@ import { renderSlides } from '../kb/parsers/slide-render.js'
 import { readPresentation } from '../kb/parsers/pptx.js'
 import { readCsv, readLines } from '../kb/parsers/text.js'
 import { readWorkbook } from '../kb/parsers/xlsx.js'
-import type { ReadOptions } from '../kb/parsers/office.js'
+import type { VisualOptions } from '../kb/parsers/office.js'
 
-type Options = Required<ReadOptions> & { signal: AbortSignal; full?: boolean; question?: string }
+type Options = VisualOptions & { full?: boolean; question?: string }
 type Report = { parts: { text: string; page?: number }[]; notices: string[] }
 
 function unread(reason: string): Report {
@@ -15,6 +15,7 @@ function unread(reason: string): Report {
 
 async function slides(data: Buffer, options: Options): Promise<Report> {
   const structure = await readPresentation(data, { check: options.check })
+  options.pageRead?.record(structure.pages)
   const layout = options.full || /排版|布局|版式/.test(options.question ?? '')
   const selected = structure.pages.filter(p => p.visual || (layout && p.status !== 'blank')).map(p => p.page)
   const rendered = structure.skipped ? new Map<number, string>()

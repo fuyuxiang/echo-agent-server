@@ -6,6 +6,7 @@ import { loadAccessContext } from '../auth/scopes.js'
 import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import { callStructuredChat } from '../models/structured-chat.js'
 import { resolveChatConfig } from '../models/chat-config.js'
+import { cleanPages, recoverPages } from './conversation-page-store.js'
 import { analyzeFiles, bindRequest, type BoundRequest, type EchoRequest } from './conversation-analysis.js'
 import { searchPolicy, searchPublic, validateSearch, type PublicResult } from './conversation-search.js'
 import { composeAnswer } from './conversation-answer.js'
@@ -589,6 +590,7 @@ export class ProjectConversation {
   private claim(files: boolean): Job | undefined {
     return this.db.transaction(() => {
       const now = Date.now(), leaseId = randomUUID()
+      recoverPages(this.db, now)
       this.db.prepare("UPDATE project_chat_jobs SET status='failed',updated_at=? WHERE status='running' AND lease_until<=?").run(now, now)
       return this.db.prepare(`UPDATE project_chat_jobs SET status='running',lease_id=?,lease_until=?,updated_at=? WHERE id=(
         SELECT j.id FROM project_chat_jobs j WHERE j.status='queued'
@@ -627,6 +629,7 @@ export class ProjectConversation {
   }
 
   private async processNext(files: boolean): Promise<void> {
+    cleanPages(this.db)
     const job = this.claim(files)
     if (!job) return
     const cfg = this.app.deps.cfg
@@ -654,8 +657,15 @@ export class ProjectConversation {
         if (job.trigger === 'route') await this.routeExpert(job, live.project, live.source, policy)
         else await this.answer(job, live, policy)
       } catch {
+        if (files && this.stopSignal.signal.aborted) {
+          this.db.prepare("UPDATE project_chat_jobs SET status='queued',lease_id=NULL,lease_until=NULL WHERE id=? AND lease_id=? AND status='running'")
+            .run(job.id, job.leaseId)
+          return
+        }
         this.changeJob(job, this.stopSignal.signal.aborted ? 'cancelled' : 'failed')
         this.app.log.warn({ jobId: job.id }, 'Project conversation assistant job failed')
+      } finally {
+        if (files) cleanPages(this.db)
       }
     })
   }
@@ -920,14 +930,16 @@ export class ProjectConversation {
         // Preserve the existing deterministic project excerpts on text-only installations.
         return await this.answer(job, { project, source, audience: this.clearance(project.id) }, policy)
       }
+      const question = source.text.replace(/^@echo[，,：: ]*/i, '').trim().slice(0, 4000)
+      const full = request.coverage === 'full' || /逐页|全文|全部页面/.test(question)
       const { observations, notices } = await analyzeFiles(deps, enabled ? request.inputs : [], input => {
         const file = this.db.prepare('SELECT name,mime,data FROM project_chat_files WHERE id=? AND message_id=?')
           .get(input.fileId, input.messageId) as { name: string; mime: string; data: Buffer } | undefined
         if (!file) throw new Error('附件已失效')
         return file
-      }, AbortSignal.any([signal, AbortSignal.timeout(120_000)]), check)
+      }, AbortSignal.any([signal, AbortSignal.timeout(full ? 210_000 : 120_000)]), check,
+      { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full })
       check()
-      const question = source.text.replace(/^@echo[，,：: ]*/i, '').trim().slice(0, 4000)
       if (excluded) notices.push('本轮没有选中群附件，未读取文件内容。')
       if (!enabled) notices.push('项目对话模型未配置或已停用，本轮未分析附件。')
       const asksAboutFile = !question || /截图|图[片中里]|附件|文件|文稿|文档|PPT|PDF/i.test(question)
@@ -947,7 +959,7 @@ export class ProjectConversation {
       } else if (request.search) notices.push('本轮未执行公开搜索。')
       const result = !enabled || missing || (web?.length === 0 && !observations.length) ? { text: notices.join('\n'), references: [] } : await composeAnswer(deps, {
         question: question || '请说明本轮提供的附件内容、关键信息与未读部分。',
-        full: request.coverage === 'full' || /逐页|全文|全部页面/.test(question),
+        full,
         linked: source.attachments !== '[]' || source.references !== '[]' || Boolean(parent?.text.trim() && !request.inputs.length),
         observations, notices, web, modelId: policy.modelId, signal, check,
         facts: async () => {
@@ -965,7 +977,7 @@ export class ProjectConversation {
         this.changeJob(job, 'completed')
       }).immediate()
     } catch (error) {
-      if (controller.signal.aborted) return this.changeJob(job, 'cancelled')
+      if (controller.signal.aborted && !this.stopSignal.signal.aborted) return this.changeJob(job, 'cancelled')
       throw error
     } finally {
       clearInterval(monitor)

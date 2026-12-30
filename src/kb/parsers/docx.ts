@@ -66,7 +66,7 @@ export async function readWordBody(data: Buffer, options: ReadOptions) {
     ).join('\n') : content(block)
     if (text) lines.push(label + ' ' + text)
     for (const blip of elements(block, 'blip')) {
-      const description = images++ < 12 ? await pack.image(blip, refs, options) : ''
+      const description = images++ < 12 ? await pack.image(blip, refs, options, paragraph + table, images) : ''
       if (description) lines.push(label + ' 图片 ' + description)
       else gaps.add(label)
     }

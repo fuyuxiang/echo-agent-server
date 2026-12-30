@@ -4,7 +4,14 @@ import { DOMParser } from '@xmldom/xmldom'
 import JSZip from 'jszip'
 import { CHAT_OFFICE_LIMIT } from '../../security/content-scanner.js'
 
+export interface PageRead {
+  (page: number, stage: string, read: () => Promise<string>): Promise<string>
+  record(pages: { page: number; status: 'read' | 'partial' | 'failed' | 'blank' }[]): void
+}
+export type VisualOptions = ReadOptions & { describe: NonNullable<ReadOptions['describe']>; signal: AbortSignal }
+
 export interface ReadOptions {
+  pageRead?: PageRead
   check: () => void
   describe?: (data: Buffer, mime: string) => Promise<string>
 }
@@ -62,7 +69,7 @@ export async function openOffice(data: Buffer) {
   }
 
   // 只处理正文实际引用的位图。裁剪后的原图可能包含用户未展示的信息。
-  async function image(blip: Element, links: Map<string, string>, options: ReadOptions) {
+  async function image(blip: Element, links: Map<string, string>, options: ReadOptions, page = 0, index = 0) {
     const path = links.get('image:' + attr(blip, 'embed'))
     if (!options.describe || !path || !/^(ppt|word)\/media\/[^/]+$/i.test(path)) return
     const parent = blip.parentNode as Element
@@ -75,7 +82,8 @@ export async function openOffice(data: Buffer) {
       : null
     if (!mime) return
     options.check()
-    const result = await options.describe(bytes, mime).catch(() => '')
+    const describe = () => options.describe!(bytes, mime).catch(() => '')
+    const result = await (options.pageRead ? options.pageRead(page, 'image-' + index, describe) : describe())
     options.check()
     return result.trim()
   }

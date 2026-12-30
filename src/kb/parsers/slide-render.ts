@@ -4,9 +4,8 @@ import { constants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { elements, openOffice, type ReadOptions } from './office.js'
+import { elements, openOffice, type VisualOptions } from './office.js'
 
-type Options = Required<ReadOptions> & { signal: AbortSignal }
 
 // Only accept scanned OOXML with a normal presentation entry point. Even a
 // harmless external hyperlink disables conversion. Structural parsing remains.
@@ -73,7 +72,7 @@ async function convert(dir: string, signal: AbortSignal) {
   })
 }
 
-async function convertPdf(data: Buffer, options: Options, run: typeof convert) {
+async function convertPdf(data: Buffer, options: VisualOptions, run: typeof convert) {
   if (!await safeForOffice(data).catch(() => false)) return
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'echo-slides-')))
   try {
@@ -90,7 +89,7 @@ async function convertPdf(data: Buffer, options: Options, run: typeof convert) {
   } finally { await rm(dir, { recursive: true, force: true }) }
 }
 
-export async function renderSlides(data: Buffer, count: number, selected: number[], options: Options, run = convert) {
+export async function renderSlides(data: Buffer, count: number, selected: number[], options: VisualOptions, run = convert) {
   const captions = new Map<number, string>()
   if (!selected.length) return captions
   const check = () => { options.signal.throwIfAborted(); options.check() }
@@ -116,7 +115,8 @@ export async function renderSlides(data: Buffer, count: number, selected: number
       check()
       const bytes = image?.pages[0]?.data
       if (!bytes?.length || bytes.length > 5 * 1024 * 1024) continue
-      const text = await options.describe(Buffer.from(bytes), 'image/png')
+      const read = () => options.describe(Buffer.from(bytes), 'image/png')
+      const text = await (options.pageRead ? options.pageRead(page, 'slide', read) : read())
       check()
       if (text.trim()) captions.set(page, text.trim())
     }

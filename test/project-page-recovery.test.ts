@@ -1,0 +1,122 @@
+import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { openDb, type DB } from '../src/db/index.js'
+import { cleanPages, pageJournal, recoverPages } from '../src/projects/conversation-page-store.js'
+import { analyzeFiles } from '../src/projects/conversation-analysis.js'
+import { presentation } from './fixtures/project-presentation.js'
+import { testConfig } from '../src/config.js'
+import type { Deps } from '../src/types.js'
+
+let db: DB, dir: string
+const cfg = testConfig()
+const input = { messageId: 'm', revision: 1, fileId: 'f' }
+const job = { jobId: 'j', leaseId: 'one', full: true, question: '逐页' }
+const count = () => db.prepare('SELECT count(*) FROM project_echo_pages').pluck().get()
+const journal = (leaseId = job.leaseId) => pageJournal(db, cfg.masterKey, { ...job, leaseId }, input, () => {})
+const file = () => join(tmpdir(), 'echo-page-' + db.prepare('SELECT result_id FROM project_echo_pages WHERE result_id IS NOT NULL').pluck().get())
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'echo-recovery-test-'))
+  db = openDb({ path: join(dir, 'test.db') })
+  db.exec(`
+    INSERT INTO users(id,username,display_name,password_hash,role,status,clearance,created_at)
+      VALUES('u','user','user','test','member','active',0,1);
+    INSERT INTO scopes VALUES ('s','org',NULL,'测试');
+    INSERT INTO projects(id,scope_id,name,owner_id,created_at,updated_at) VALUES ('p','s','test','u',1,1);
+    INSERT INTO project_members VALUES ('p','u','admin',1);
+    INSERT INTO project_chat_messages(id,project_id,author_id,author_name,author_kind,text,root_id,created_at)
+      VALUES ('m','p','u','user','human','@echo','m',1);
+    INSERT INTO project_chat_files VALUES ('f','m',0,'test.pptx','pptx',x'01');
+    INSERT INTO project_echo_inputs VALUES ('m',1,'{}',1);
+    INSERT INTO project_chat_jobs(id,project_id,source_message_id,triggering_user_id,root_id,target_id,
+      trigger_kind,status,lease_id,lease_until,created_at,updated_at)
+      VALUES ('j','p','m','u','m','echo','mention','running','one',${Date.now() + 60000},1,1);
+  `)
+})
+afterEach(() => {
+  db.exec("UPDATE project_chat_jobs SET status='cancelled'")
+  cleanPages(db)
+  db.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+it('resumes only verified successful pages, rejects stale lease writes, and deletes all temporary text on completion', async () => {
+  const pages = journal()
+  const read = vi.fn(async () => 'SECRET_PAGE')
+  expect(await pages(1, 'slide', read)).toBe('SECRET_PAGE')
+  expect(await pages(2, 'slide', async () => '')).toBe('')
+  const path = file()
+  expect(readFileSync(path, 'utf8')).not.toContain('SECRET_PAGE')
+  expect(db.serialize().includes(Buffer.from('SECRET_PAGE'))).toBe(false)
+  db.exec('UPDATE project_chat_jobs SET lease_until=1')
+  recoverPages(db, Date.now())
+  expect(db.prepare('SELECT status FROM project_chat_jobs').pluck().get()).toBe('queued')
+  db.prepare("UPDATE project_chat_jobs SET status='running', lease_id='two',lease_until=?").run(Date.now()+60000)
+  await expect(pages(3, 'slide', read)).rejects.toThrow()
+  expect(await journal('two')(1, 'slide', read)).toBe('SECRET_PAGE')
+  expect(await journal('two')(2, 'slide', read)).toBe('SECRET_PAGE')
+  expect(read).toHaveBeenCalledTimes(2)
+  db.exec("UPDATE project_chat_jobs SET status='completed'")
+  cleanPages(db)
+  expect(count()).toBe(0)
+  expect(existsSync(path)).toBe(false)
+})
+
+it.each([
+  "UPDATE project_chat_messages SET revision=2",
+  "DELETE FROM project_members",
+  "UPDATE projects SET deleted_at=123",
+  "UPDATE project_chat_jobs SET status='cancelled'",
+  "DELETE FROM project_chat_files"
+])('invalidates results on %s', async mutation => {
+  await journal()(1, 'page', async () => 'temporary')
+  const path = file()
+  db.exec(mutation)
+  expect(count()).toBe(0)
+  cleanPages(db)
+  expect(existsSync(path)).toBe(false)
+})
+
+it('uses PPT page checkpoints through analyzeFiles and rechecks permissions on a resumed hit', async () => {
+  const data = await presentation().generateAsync({ type: 'nodebuffer' })
+  const caption = vi.fn(async () => '截图')
+  const deps = { db, cfg, vlmClient: { configured: true, caption }, ocrClient: { configured: false } } as unknown as Deps
+  const analyze = (check: () => void) => analyzeFiles(deps, [input], () => ({ name: 'deck.pptx', mime: '', data }),
+    new AbortController().signal, check, job)
+  const first = await analyze(() => {})
+  expect(caption).toHaveBeenCalledTimes(2)
+  expect(db.prepare("SELECT count(*) FROM project_echo_pages WHERE stage='structure'").pluck().get()).toBe(11)
+  expect(db.prepare("SELECT status FROM project_echo_pages WHERE stage='structure' AND page=10").pluck().get()).toBe('blank')
+  expect((await analyze(() => {})).observations).toEqual(first.observations)
+  expect(caption).toHaveBeenCalledTimes(2)
+  await expect(analyze(() => { throw new Error('revoked') })).rejects.toThrow('revoked')
+})
+
+it('recovers after reopening the migrated database; abandoned pages expire within a day', async () => {
+  await journal()(2, 'pdf', async () => 'part')
+  const path = file()
+  db.exec('UPDATE project_chat_jobs SET lease_until=1')
+  db.close()
+  db = openDb({ path: join(dir, 'test.db') })
+  recoverPages(db, Date.now())
+  expect(db.prepare('SELECT status FROM project_chat_jobs').pluck().get()).toBe('queued')
+  db.prepare("UPDATE project_chat_jobs SET status='running', lease_id='new',lease_until=?").run(Date.now()+60000)
+  const recognize = vi.fn(async () => 'new')
+  expect(await journal('new')(2, 'pdf', recognize)).toBe('part')
+  expect(recognize).not.toHaveBeenCalled()
+  recoverPages(db, Date.now() + 86_400_000)
+  cleanPages(db)
+  expect(count()).toBe(0)
+  expect(existsSync(path)).toBe(false)
+})
+
+it('drops an in-flight caption if the original lease expires before it returns', async () => {
+  const save = journal()(1, 'slide', async () => {
+    db.exec('UPDATE project_chat_jobs SET lease_until=1')
+    return 'late'
+  })
+  await expect(save).rejects.toThrow()
+  expect(db.prepare("SELECT 1 FROM project_echo_pages WHERE status='read'").get()).toBeUndefined()
+})

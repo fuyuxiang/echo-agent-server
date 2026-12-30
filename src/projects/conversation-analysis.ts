@@ -3,6 +3,7 @@ import type { DB } from '../db/index.js'
 import type { Deps } from '../types.js'
 import { QuotaError } from '../gateway/usage.js'
 import { EmptyCaptionError, imageForChat } from '../kb/services/vlm.js'
+import { pageJournal, type AnalysisJob } from './conversation-page-store.js'
 import { ProjectError } from './services.js'
 
 export const echoRequest = z.object({
@@ -71,7 +72,7 @@ export interface Observation {
 }
 
 export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: BoundFile) =>
-  { name: string; mime: string; data: Buffer }, signal: AbortSignal, check: () => void) {
+  { name: string; mime: string; data: Buffer }, signal: AbortSignal, check: () => void, job?: AnalysisJob) {
   const observations: Observation[] = []
   const notices: string[] = []
   let images = 0
@@ -104,6 +105,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
       break
     }
     const file = read(input)
+    const pageRead = job ? pageJournal(deps.db, deps.cfg.masterKey, job, input, check) : undefined
     const title = '附件 ' + (i + 1) + ' · ' + file.name
     let parts: {text:string; page?:number}[]
     try {
@@ -112,14 +114,15 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
           notices.push(title + ' 未读取，组织未配置识图或 OCR 服务。')
           continue
         }
-        parts = [{ text: await describe(file.data, file.mime) }]
+        const recognize = () => describe(file.data, file.mime)
+        parts = [{ text: await (pageRead ? pageRead(1, 'standalone', recognize) : recognize()) }]
         if (file.mime === 'image/gif') notices.push(title + ' 只分析首帧。')
         if (!vision.configured) notices.push(title + ' 仅识别文字，未核对图片布局。型号、数字和选中状态请对照原图。')
       } else {
         const { analyzeDocument } = await import('./conversation-pages.js')
         check()
         const before = images
-        const result = await analyzeDocument(file, { signal, describe, check })
+        const result = await analyzeDocument(file, { signal, describe, check, pageRead, full: job?.full, question: job?.question })
         if (images > before && !vision.configured && ocr.configured) {
           notices.push(title + ' 中的图片仅识别文字，未核对布局和图形。')
         }

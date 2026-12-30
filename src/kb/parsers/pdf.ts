@@ -1,4 +1,4 @@
-import type { ReadOptions } from './office.js'
+import type { VisualOptions } from './office.js'
 import { PDFParse } from 'pdf-parse'
 import type { Parser, ParserUnit } from './types.js'
 import { createOcrClient, type OcrClient } from '../services/ocr.js'
@@ -42,7 +42,7 @@ export function createPdfParser(ocr: OcrClient): Parser {
 export const pdfParser: Parser = createPdfParser(createOcrClient())
 
 /** 短任务中保留文字层和视觉结果的区别；扫描页、混合页均按实际页码核对。 */
-export async function readPdfPages(data: Buffer, options: Required<ReadOptions> & { signal: AbortSignal }) {
+export async function readPdfPages(data: Buffer, options: VisualOptions) {
   const parser = new PDFParse({ data: new Uint8Array(data), isEvalSupported: false, useWorkerFetch: false, maxImageSize: 16_000_000 })
   const parts: { text: string; page: number }[] = []
   const notices: string[] = []
@@ -68,13 +68,15 @@ export async function readPdfPages(data: Buffer, options: Required<ReadOptions> 
         const bytes = preview?.pages[0]?.data
         options.check()
         if (bytes?.length && bytes.length <= 5 * 1024 * 1024) {
-          caption = await options.describe(Buffer.from(bytes), 'image/png').catch(() => '')
+          const read = () => options.describe(Buffer.from(bytes), 'image/png').catch(() => '')
+          caption = await (options.pageRead ? options.pageRead(page, 'pdf', read) : read())
           options.check()
         }
         if (!caption) missed.push(page)
       } else if (page <= 12) missed.push(page)
       const content = [text, caption && '页面识别 ' + caption].filter(Boolean).join('\n')
       if (content) parts.push({ text: content, page })
+      options.pageRead?.record([{ page, status: !content ? 'failed' : !caption || !layer ? 'partial' : 'read' }])
     }
     if (total > 100) notices.push('共 ' + total + ' 页，仅解析前 100 页。')
     if (missingText.length) notices.push('文字层未读页码为 ' + missingText.join('、') + '。')

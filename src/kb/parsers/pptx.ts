@@ -103,7 +103,7 @@ export async function readPresentation(buf: Buffer, options: ReadOptions & { ren
     const captions: string[] = whole ? [whole] : []
     for (const image of !whole && options.describe ? images.slice(0, imagesLeft) : []) {
       imagesLeft--
-      const caption = await pack.image(image, refs, options)
+      const caption = await pack.image(image, refs, options, page, imagesLeft)
       if (caption) captions.push(caption)
     }
     if (captions.length) units.push({ text: captions.join('\n'), location, modality: 'caption' })
