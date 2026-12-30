@@ -22,7 +22,7 @@ npm run backup:restore -- /backup/echo.zip /restore/new-empty --verify-only
 git remote get-url origin
 git status --short --branch
 git fetch origin main
-release=529fccca0a203bcd12f8cff4d443e86a02a09054
+release=b4b9b26589acd7862c522ab4cc460ca39df8f47e
 test "$(git branch --show-current)" = main &&
   test -z "$(git status --porcelain)" &&
   git merge-base --is-ancestor HEAD origin/main &&
@@ -32,7 +32,7 @@ test "$(git branch --show-current)" = main &&
 git rev-parse HEAD
 ```
 
-`529fccc` 是本轮服务代码基线，允许其后的说明文档提交。请确认 HEAD 等于已核验的 origin/main。旧库启动时会自动补齐 034（群分析授权）、035（任务附件）和 036（页面处理与恢复）。此前为 033 的库应升级到 **36**。禁止重复手工执行 SQL。自动迁移前快照仅含数据库，完整备份仍需保留。
+`b4b9b26` 是本轮服务代码基线，允许其后的说明文档提交。请确认 HEAD 等于已核验的 origin/main。旧库启动时会自动补齐 034（群分析授权）、035（任务附件）和 036（页面处理与恢复）。此前为 033 的库应升级到 **36**。禁止重复手工执行 SQL。自动迁移前快照仅含数据库，完整备份仍需保留。
 
 ---
 
