@@ -38,6 +38,8 @@ const Schema = z.object({
   chatBaseUrl: z.string().optional(),
   chatKey: z.string().optional(),
   projectEchoAnalysis: EnvBoolean.default(false),
+  projectEchoDocuments: EnvBoolean.default(false),
+  projectTaskChatFiles: EnvBoolean.default(false),
   projectSearchUrl: z.string().url().optional(),
   projectSearchKey: z.string().optional(),
   projectChatModels: z.array(ProjectModelId).max(40).default([]),
@@ -135,6 +137,8 @@ function secretValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = Schema.safeParse({
     projectEchoAnalysis: env.ECHO_PROJECT_ANALYSIS,
+    projectEchoDocuments: env.ECHO_PROJECT_ANALYSIS_DOCUMENTS,
+    projectTaskChatFiles: env.ECHO_PROJECT_TASK_CHAT_FILES,
     projectSearchUrl: env.ECHO_PROJECT_SEARCH_URL || undefined,
     projectSearchKey: secretValue(env, 'ECHO_PROJECT_SEARCH_KEY'),
     port: env.ECHO_PORT,
@@ -191,6 +195,8 @@ export function testConfig(over: Partial<Config> = {}): Config {
     ...Schema.parse({
       jwtSecret: 'test-secret-at-least-32-characters-long',
       masterKey: Buffer.alloc(32, 7).toString('base64'),
+      projectEchoDocuments: true,
+      projectTaskChatFiles: true,
       dbPath: ':memory:'
     }),
     ...over
