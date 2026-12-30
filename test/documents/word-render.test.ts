@@ -128,3 +128,11 @@ it('checks Writer independently and redacts internal conversion failures', async
   expect((await createWordHealth(false,run).check()).status).toBe('disabled')
   expect(run).toHaveBeenCalledTimes(2)
 })
+
+it('rejects a shifted explicit page break even if concatenated visible text is identical', async () => {
+  const opts = options()
+  const data = await edit('word/document.xml', xml => xml.replace('>FIRST<','>FIRSTS<').replace('>SECOND<','>ECOND<'))
+  const result = await renderWordPages(data, {...opts,targetPages:[2]}, async () => pdf())
+  expect(result.parts).toEqual([])
+  expect(opts.describe).not.toHaveBeenCalled()
+})

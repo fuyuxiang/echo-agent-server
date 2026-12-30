@@ -72,6 +72,16 @@ export async function renderWordPages(data: Buffer, options: Options, run: Conve
     if (!layer || layer.pages.length !== info.total || layer.pages.some((p, i) =>
       p.num !== i+1 || info.pages[i]?.pageNumber !== p.num) ||
       compact(layer.pages.map(p => p.text).join('')) !== compact(clean.text)) return failed('word_mismatch')
+    let boundary = 0, expected = 0, actual = 0
+    const explicit = clean.text.split('\f')
+    for (let i = 0; i < explicit.length - 1; i++) {
+      expected += compact(explicit[i]).length
+      do {
+        if (boundary >= layer.pages.length - 1) return failed('word_mismatch')
+        actual += compact(layer.pages[boundary++].text).length
+      } while (actual < expected)
+      if (actual !== expected) return failed('word_mismatch')
+    }
     const parts: Report['parts'] = []
     const notices = ['按本次渲染分页，未读批注、修订和页眉页脚。字体和打印设置可能影响分页，严格核对请提供定稿 PDF。']
     let offset = 0, anchor = 0
