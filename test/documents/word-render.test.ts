@@ -1,5 +1,6 @@
 import JSZip from 'jszip'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { renderWordPages } from '../../src/documents/word-render.js'
 import { prepareOfficeRender } from '../../src/documents/core/render-preflight.js'
 import { wordProbe } from '../../src/operations/word-probe.js'
 
@@ -33,4 +34,87 @@ it('stops on unsafe references, invalid format, unverified visibility, missing f
     const format = error === 'invalid_package' ? 'pptx' : 'docx'
     expect(await prepareOfficeRender(data, format)).toEqual({error})
   }
+})
+
+// Small two-page Writer stand-in. Deliberate marker substitution must prevent
+// *both* text and pixel use even if the user requested just the other page.
+function pdf(second = 'SECOND') {
+  const resources = '/MediaBox [0 0 600 800] /Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>'
+  const stream = (s:string) => {
+    const draw = 'BT /F 20 Tf 80 720 Td (' + s + ') Tj ET'
+    return '<< /Length ' + draw.length + ' >>\nstream\n' + draw + '\nendstream'
+  }
+  let data = '%PDF-1.4\n', table = 'xref\n0 7\n0000000000 65535 f \n'
+  for (const [i, item] of [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /Contents 5 0 R ' + resources + ' >>',
+    '<< /Type /Page /Parent 2 0 R /Contents 6 0 R ' + resources + ' >>',
+    stream('FIRST'), stream(second)
+  ].entries()) {
+    table += String(data.length).padStart(10,'0') + ' 00000 n \n'
+    data += (i+1) + ' 0 obj\n' + item + '\nendobj\n'
+  }
+  return Buffer.from(data + table + 'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n' + data.length + '\n%%EOF')
+}
+
+function options() {
+  return { signal: new AbortController().signal, check: () => {}, wordPageRender: true, describe: vi.fn(async () => '可见标记') }
+}
+
+it('binds the requested Word page to its original table row, never sends another page or a caption twice', async () => {
+  const opts = options()
+  const capture = vi.fn(async () => true)
+  const convert = vi.fn(async () => pdf())
+  const result = await renderWordPages(await wordProbe(), {...opts, capture, targetPages:[2]}, convert)
+  expect(convert).toHaveBeenCalledOnce()
+  expect(capture).toHaveBeenCalledWith(expect.any(Buffer), 'image/png', 2, 'pageImage')
+  expect(opts.describe).not.toHaveBeenCalled()
+  expect(result.parts).toHaveLength(1)
+  expect(result.parts[0].text).toMatch(/本次渲染第 2 页.*表 1 第 1 行.*SECOND/s)
+  expect(JSON.stringify(result)).not.toMatch(/FIRST|SECRET|已识别|已看图/)
+})
+
+it('refuses mismatched, invalid or out-of-range pages without substituting full text', async () => {
+  const opts = options()
+  for (const [targetPages, bytes] of [[[1],pdf('SECRET')], [[2],Buffer.from('%PDF-')], [[3],pdf()]] as const) {
+    const result = await renderWordPages(await wordProbe(), {...opts, targetPages:[...targetPages]}, async () => bytes)
+    expect(result.parts).toEqual([])
+    expect(result.notices.length).toBeGreaterThan(0)
+    expect(JSON.stringify(result)).not.toMatch(/FIRST|SECRET/)
+  }
+  expect(opts.describe).not.toHaveBeenCalled()
+})
+
+it('retains safe paragraphs on failed pagination, honors the kill switch and rechecks revocation', async () => {
+  const opts = options()
+  const convert = vi.fn(async () => 'worker_unavailable' as const)
+  const data = await wordProbe()
+  await renderWordPages(data, {...opts, wordPageRender: false}, convert)
+  expect(convert).not.toHaveBeenCalled()
+  const reply = await renderWordPages(data, opts, convert)
+  expect(JSON.stringify(reply.parts)).toContain('FIRST')
+  expect(JSON.stringify(reply)).not.toMatch(/SECRET|本次渲染第/)
+  expect(reply.notices.join('')).toContain('无法确认打印效果')
+  const controller = new AbortController()
+  await expect(renderWordPages(data, {...opts, signal:controller.signal}, async () => {
+    controller.abort()
+    return pdf()
+  })).rejects.toThrow()
+  expect(opts.describe).not.toHaveBeenCalled()
+})
+
+it('keeps text-only requests image-free, marks an image limit and never expands a block selection', async () => {
+  const opts = options()
+  const data = await wordProbe()
+  const convert = vi.fn(async () => pdf())
+  const block = await renderWordPages(data, {...opts, selection:{block:'table',rows:[1,1]}}, convert)
+  expect(JSON.stringify(block.parts)).not.toContain('FIRST')
+  expect(convert).not.toHaveBeenCalled()
+  const text = await renderWordPages(data, {...opts, documentMode:'text', targetPages:[2]}, convert)
+  expect(text.parts[0].text).toContain('SECOND')
+  expect(opts.describe).not.toHaveBeenCalled()
+  const result = await renderWordPages(data, {...opts, maxImages:1}, convert)
+  expect(opts.describe).toHaveBeenCalledTimes(1)
+  expect(result.notices.join('')).toMatch(/第 2 页.*未核对/)
 })
