@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { ProjectError, type Project, type ProjectServices } from './services.js'
 import { assignmentFields, assignmentVisible, assertAssignmentInputs, chatFileInputs, postTaskProgress, requireTaskChatFiles } from './assignments.js'
@@ -6,7 +7,7 @@ import { projectAudienceClearance } from './conversation-settings.js'
 
 type Task = { status:string; revision:number; assigneeId:string|null }
 type Grant = { id:string; deviceId:string; revision:number; expiresAt:number; actorId:string }
-type Claim = { actorId:string; sessionId:string; revision:number; expiresAt:number; runId:string|null }
+type Claim = { actorId:string; sessionId:string; revision:number; expiresAt:number; runId:string|null; requestHash:string|null }
 type S = ProjectServices
 const uuid = z.string().uuid()
 const revision = z.number().int().positive()
@@ -33,7 +34,7 @@ function grant(s:S,p:Project,id:string) {
     .get(p.id,id,Date.now()) as Grant|undefined
 }
 function claim(s:S,p:Project,id:string) {
-  return s.db.prepare('SELECT actor_id AS actorId,session_id AS sessionId,task_revision AS revision,expires_at AS expiresAt,run_id AS runId FROM project_execution_claims WHERE project_id=? AND task_id=?')
+  return s.db.prepare('SELECT actor_id AS actorId,session_id AS sessionId,task_revision AS revision,expires_at AS expiresAt,run_id AS runId,request_hash AS requestHash FROM project_execution_claims WHERE project_id=? AND task_id=?')
     .get(p.id,id) as Claim|undefined
 }
 function assertFree(s:S,p:Project,id:string) {
@@ -82,7 +83,10 @@ export function executionFields(s:S,p:Project,id:string,actor:string,checkInputs
   }
   return {
     ...(request?.actorId===actor && {executionGrant:{id:request.id,deviceId:request.deviceId,revision:request.revision,expiresAt:request.expiresAt}}),
-    ...(held && held.expiresAt>Date.now() && {executionBusy:true}),
+    ...(held && held.expiresAt>Date.now() && {
+      executionBusy:true,
+      ...(held.actorId===actor && {activeExecution:{actorId:actor,sessionId:held.sessionId,expiresAt:held.expiresAt,runId:held.runId??undefined}})
+    }),
     ...(dependencyIssue && {dependencyIssue}),
   }
 }
@@ -192,7 +196,14 @@ export function protectChange(s:S,p:Project,taskId:string,user:string,change:{st
 
 export function reserveExecution(s:S,p:Project,id:string,user:string,input:z.infer<typeof claimSchema>) {
   const task=current(s,p,id)
-  if(task.revision!==input.expectedRevision||task.status==='accepted')throw new ProjectError(409,'任务已更新或完成，请刷新')
+  // A grant is consumed by the original claim. Match the whole validated request
+  // (including device, grant and file versions) without reissuing or extending it.
+  const hash=createHash('sha256').update(JSON.stringify(input)).digest('hex')
+  const held=task.revision!==input.expectedRevision && claim(s,p,id)
+  const replay=held && input.sessionId && held.sessionId===input.sessionId && !held.runId && held.actorId===user
+    && held.revision===task.revision && task.revision===input.expectedRevision+1 && held.expiresAt>Date.now()
+    && task.status==='in_progress' && task.assigneeId===user && held.requestHash===hash
+  if((task.revision!==input.expectedRevision&&!replay)||task.status==='accepted')throw new ProjectError(409,'任务已更新或完成，请刷新')
   const fields=assignmentFields(s.db,p.id,id)
   const stage=deliveryFields(s.db,p.id,id,user).deliveryStatus
   if(stage && stage!=='returned')throw new ProjectError(409,'已有成果等待审核或发布')
@@ -200,6 +211,10 @@ export function reserveExecution(s:S,p:Project,id:string,user:string,input:z.inf
   checkFileSelection(fields,input.chatFileInputs)
   if(fields.chatFileInputs) requireTaskChatFiles(s,id)
   if(fields.chatFileInputs && !input.sessionId) throw new ProjectError(409,'请从绑定的执行会话接手群附件任务')
+  if(replay){
+    assertTaskReady(s,p,id)
+    return 'replay'
+  }
   const request=grant(s,p,id)
   if(input.grantId||input.deviceId||request){
     if(!input.sessionId || !request || request.actorId!==user || request.id!==input.grantId || input.deviceId!==request.deviceId ||
@@ -208,8 +223,8 @@ export function reserveExecution(s:S,p:Project,id:string,user:string,input:z.inf
   assertFree(s,p,id)
   assertTaskReady(s,p,id)
   if(input.sessionId){
-    s.db.prepare(`INSERT OR REPLACE INTO project_execution_claims(task_id,project_id,actor_id,session_id,task_revision,expires_at)
-      VALUES (?,?,?,?,?,?)`).run(id,p.id,user,input.sessionId,task.revision+1,Date.now()+120000)
+    s.db.prepare(`INSERT OR REPLACE INTO project_execution_claims(task_id,project_id,actor_id,session_id,task_revision,expires_at,request_hash)
+      VALUES (?,?,?,?,?,?,?)`).run(id,p.id,user,input.sessionId,task.revision+1,Date.now()+120000,hash)
   }
 }
 

@@ -37,7 +37,7 @@ interface ProjectTaskRow {
 }
 interface ProjectRunRow {
  id:string;taskId:string;actorId:string;sessionId:string;status:string;modelId:string|null;expertName:string|null;
- expertVersion:string|null;summary:string;updatedAt:number;sourceMessageId:string|null;
+ expertVersion:string|null;summary:string;updatedAt:number;expired:number;
 }
 interface ProjectDecisionRow {
  id:string;content:string;rationale:string;status:string;sourceTaskId:string|null;sourceDocumentId:string|null;
@@ -132,9 +132,12 @@ export function registerProjectRoutes(app: FastifyInstance): void {
    ...conversation.readState(p,userId),
    automaticMemories:conversation.automaticMemory.snapshot(p.id),
    runs:(db.prepare(`SELECT r.id,r.task_id AS taskId,r.actor_id AS actorId,r.session_id AS sessionId,r.status,r.model_id AS modelId,
-    r.expert_name AS expertName,r.expert_version AS expertVersion,r.summary,r.updated_at AS updatedAt,t.source_message_id AS sourceMessageId
-    FROM project_runs r JOIN project_tasks t ON t.id=r.task_id WHERE r.project_id=? ORDER BY r.updated_at DESC LIMIT 100`).all(p.id) as ProjectRunRow[]).filter(row=>visible(row.taskId))
-     .map(({sourceMessageId:_source,...run})=>run),
+    r.expert_name AS expertName,r.expert_version AS expertVersion,r.summary,r.updated_at AS updatedAt,
+    (r.status='running' AND c.assignment_id IS NOT NULL AND (e.run_id IS NOT r.id OR e.expires_at<=?)) AS expired
+    FROM project_runs r LEFT JOIN project_task_context c ON c.task_id=r.task_id
+    LEFT JOIN project_execution_claims e ON e.task_id=r.task_id AND e.project_id=r.project_id
+    WHERE r.project_id=? ORDER BY r.updated_at DESC LIMIT 100`).all(Date.now(),p.id) as ProjectRunRow[]).filter(row=>visible(row.taskId))
+     .map(({expired,...run})=>expired?{...run,executionExpired:true}:run),
    members:db.prepare(`SELECT m.user_id AS userId,u.username,u.display_name AS displayName,m.role,m.joined_at AS joinedAt,u.status
     FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.joined_at,m.user_id`).all(p.id),
    tasks:(db.prepare(`SELECT t.id,t.title,t.description,t.acceptance,t.assignee_id AS assigneeId,u.display_name AS assigneeName,t.status,t.revision,t.updated_at AS updatedAt,t.source_message_id AS sourceMessageId,t.review_note AS reviewNote
@@ -446,7 +449,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
   const p=project(pid(req),actor(req),true),{taskId}=req.params as {taskId:string}
   const input=claimSchema.parse(req.body)
   db.transaction(()=>{
-   reserveExecution(services,p,taskId,actor(req),input)
+   if(reserveExecution(services,p,taskId,actor(req),input)==='replay')return
    const result=db.prepare("UPDATE project_tasks SET assignee_id=?,status='in_progress',revision=revision+1,updated_by=?,updated_at=? WHERE id=? AND project_id=? AND revision=? AND status!='accepted'")
     .run(actor(req),actor(req),Date.now(),taskId,p.id,input.expectedRevision)
    if(!result.changes)throw new ProjectError(409,'工作项已被更新或已验收，请刷新后接手')
@@ -562,6 +565,15 @@ export function registerProjectRoutes(app: FastifyInstance): void {
   project(p.id,userId,true)
   const existing=receipt()
   if(existing)return existing
+  // Legacy clients used the same public output upload for private review and
+  // publication. Only old receipts may be replayed against an assigned task.
+  const guardTaskOutput=()=>{
+   if(sourceMessageId && clientRequestId?.startsWith('output:') &&
+    db.prepare('SELECT 1 FROM project_tasks WHERE project_id=? AND source_message_id=? LIMIT 1').get(p.id,sourceMessageId)){
+    throw new ProjectError(409,'请升级桌面端，从任务详情送审成果，审核通过后再发布')
+   }
+  }
+  guardTaskOutput()
   const capability=await sourceCapabilityError(sourceType,app.deps,buf.length,true)
   if(capability)throw new ProjectError(503,capability)
   const report=await scanDocument(buf,sourceType,cfg)
@@ -575,6 +587,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     project(p.id,userId,true)
     const concurrent=receipt()
     if(concurrent)return concurrent
+    guardTaskOutput()
     if(sourceMessageId)conversation.assertMessage(p,sourceMessageId)
     let familyId=family,version=1,supersedes:string|null=null
     if(familyId){

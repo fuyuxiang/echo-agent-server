@@ -415,7 +415,9 @@ function updateDependencies(s: ProjectServices, projectId: string, user: string,
   if (row.revision !== input.expectedRevision) throw new ProjectError(409,'工作项已变更，请刷新后重试')
   if (!['pending','blocked'].includes(row.status)
     || db.prepare('SELECT 1 FROM project_execution_claims WHERE project_id=? AND task_id=? AND expires_at>?').get(p.id,taskId,Date.now())
-    || db.prepare("SELECT 1 FROM project_runs WHERE project_id=? AND task_id=? AND status='running'").get(p.id,taskId)) {
+    // Assignments use the lease above. Only legacy tasks can run without one.
+    || db.prepare(`SELECT 1 FROM project_runs r LEFT JOIN project_task_context c ON c.task_id=r.task_id
+      WHERE r.project_id=? AND r.task_id=? AND r.status='running' AND c.assignment_id IS NULL`).get(p.id,taskId)) {
     throw new ProjectError(409,'仅待开始或已阻塞且未运行的任务可调整前置任务和输入资料')
   }
   if (input.dependencyIds.some(id => !assignmentVisible(s,p,id))) throw new ProjectError(400,'前置任务不可用')

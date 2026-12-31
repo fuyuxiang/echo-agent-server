@@ -286,6 +286,11 @@ it('creates one report, runs once on reconnect and makes only the explicitly pub
   const sessionId=randomUUID()
   const claim={sessionId,expectedRevision:1,deviceId:grant.deviceId,grantId:grant.clientRequestId,chatFileInputs:[ref]}
   expect((await post(path+'/claim',claim)).statusCode).toBe(200)
+  expect((await post(path+'/claim',claim)).statusCode).toBe(200)
+  for(const patch of [{deviceId:randomUUID()},{grantId:randomUUID()},{deviceId:undefined,grantId:undefined},
+    {chatFileInputs:[{...ref,revision:ref.revision+1}]}]){
+    expect((await post(path+'/claim',{...claim,...patch})).statusCode).toBe(409)
+  }
   expect((await post(path+'/claim',{...claim,sessionId:randomUUID()})).statusCode).toBe(409)
   const file=await post(path+'/chat-files/'+ref.fileId,{sessionId,expectedRevision:2,messageId:message.id,revision:ref.revision})
   expect(file.rawPayload.toString()).toBe('REPORT_INPUT')

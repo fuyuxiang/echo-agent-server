@@ -153,6 +153,49 @@ describe('coordinated team execution',()=>{
   expect(await task(product)).toMatchObject({revision:revision+1,status:'in_progress',executionBusy:true})
  })
 
+ it('recovers an acknowledged manual claim once, without renewing the lease or exposing it to teammates',async()=>{
+  const {base,path,product,task,snapshot}=await setup()
+  const url=path(product)+'/claim',sessionId=randomUUID(),body={sessionId,expectedRevision:1}
+  expect((await request('b','POST',url,body)).statusCode).toBe(200)
+  const active=(await task(product,'b')).activeExecution
+  expect(active).toEqual({sessionId,actorId:ids.b,expiresAt:expect.any(Number)})
+  expect((await task(product,'a')).activeExecution).toBeUndefined()
+  const cursor=(await request('b','GET',base+'/events')).json().data.cursor
+  expect((await request('b','POST',url,body)).statusCode).toBe(200)
+  expect(await task(product,'b')).toMatchObject({activeExecution:active,executionBusy:true,revision:2})
+  expect((await request('b','GET',base+'/events?after='+cursor)).json().data.events).toHaveLength(0)
+  for(const patch of [{sessionId:randomUUID()},{expectedRevision:2},{deviceId:randomUUID(),grantId:randomUUID()}]){
+   expect((await request('b','POST',url,{...body,...patch})).statusCode).toBe(409)
+  }
+  const runId=randomUUID()
+  expect((await request('b','POST',base+'/runs',{runId,taskId:product,sessionId,status:'running'})).statusCode).toBe(200)
+  expect((await task(product,'b')).activeExecution).toMatchObject({sessionId,actorId:ids.b,runId})
+  expect((await request('b','POST',url,body)).statusCode).toBe(409)
+  db.prepare('UPDATE project_execution_claims SET expires_at=0 WHERE task_id=?').run(product)
+  expect((await task(product,'b')).activeExecution).toBeUndefined()
+  expect((await snapshot('b')).runs[0]).toMatchObject({id:runId,status:'running',executionExpired:true})
+  const next={expectedRevision:3,sessionId:randomUUID()}
+  expect((await request('b','POST',url,next)).statusCode).toBe(200)
+  db.prepare('UPDATE project_execution_claims SET expires_at=0 WHERE task_id=?').run(product)
+  expect((await request('b','POST',url,next)).statusCode).toBe(409)
+ })
+
+ it('refuses public uploads of task drafts from a legacy client that lacks private review',async()=>{
+  const {base,product,task,snapshot}=await setup()
+  const {sourceMessageId}=await task(product,'b')
+  const boundary=randomUUID()
+  const fields={sourceMessageId,clientRequestId:`output:asset_${randomUUID()}:${sourceMessageId}`}
+  const payload=Object.entries(fields).map(([key,value])=>
+    `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`).join('')+
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="draft.txt"\r\nContent-Type: text/plain\r\n\r\nprivate draft\r\n--${boundary}--\r\n`
+  const response=await app.inject({method:'POST',url:base+'/assets',
+    headers:{authorization:`Bearer ${tokens.b}`,'content-type':'multipart/form-data; boundary='+boundary},payload:Buffer.from(payload)})
+  expect(response.statusCode,response.body).toBe(409)
+  expect(response.body).toContain('送审')
+  expect((await snapshot('c')).assets).toHaveLength(0)
+  expect((await request('c','GET',base+'/conversation')).body).not.toContain('draft.txt')
+ })
+
  it('allows claiming an unassigned item without allowing unrelated edits',async()=>{
   const {path,product}=await setup()
   const url=path(product)
