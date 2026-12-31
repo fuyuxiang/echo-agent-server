@@ -5,8 +5,11 @@ import { DIRECT_TRANSCRIPTION_MAX_BYTES, ffmpegAvailable } from '../parsers/medi
 export async function sourceCapabilityError(
   sourceType: string,
   deps: Pick<Deps, 'vlmClient' | 'transcriptionClient'>,
-  byteSize?: number
+  byteSize?: number,
+  project = false
 ): Promise<string | null> {
+  if (project && sourceType === 'image') return null
+  if (project && sourceType === 'video') return '项目文档不使用独立视频画面识别，请提交文字材料'
   if ((sourceType === 'image' || sourceType === 'video') && !deps.vlmClient.configured) {
     return sourceType === 'video'
       ? '图片理解服务未配置，暂不能解析视频画面'

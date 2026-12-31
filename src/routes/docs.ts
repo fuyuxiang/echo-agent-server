@@ -10,6 +10,7 @@ import { deleteChunks } from '../kb/ingest/indexer.js'
 import { sourceTypeFromName, SUPPORTED_EXTENSIONS } from '../kb/ingest/parse.js'
 import { archiveFamilyIfCurrent, createDocumentFamily } from '../dao/documents.js'
 import { scanDocument } from '../security/content-scanner.js'
+import { isProjectScope } from '../projects/document-policy.js'
 import { sourceCapabilityError } from '../kb/ingest/capabilities.js'
 
 const ListQuery = z.object({
@@ -98,7 +99,7 @@ export function registerDocsRoutes(app: FastifyInstance): void {
           .code(415)
           .send(fail(4151, `不支持的文件类型,当前支持: ${SUPPORTED_EXTENSIONS.join(' ')}`))
       }
-      const capabilityError = await sourceCapabilityError(sourceType, app.deps)
+      const capabilityError = await sourceCapabilityError(sourceType, app.deps, undefined, isProjectScope(db, scopeId))
       if (capabilityError) {
         data.file.resume()
         return reply.code(503).send(fail(5033, capabilityError))
@@ -110,7 +111,7 @@ export function registerDocsRoutes(app: FastifyInstance): void {
           .code(413)
           .send(fail(4131, `文件超过上限 ${Math.floor(cfg.maxUploadBytes / 1048576)}MB`))
       }
-      const sizedCapabilityError = await sourceCapabilityError(sourceType, app.deps, buf.length)
+      const sizedCapabilityError = await sourceCapabilityError(sourceType, app.deps, buf.length, isProjectScope(db, scopeId))
       if (sizedCapabilityError) return reply.code(503).send(fail(5033, sizedCapabilityError))
 
       const hash = createHash('sha256').update(buf).digest('hex')
@@ -624,7 +625,7 @@ export function registerDocsRoutes(app: FastifyInstance): void {
         'SELECT source_type AS sourceType, byte_size AS byteSize FROM documents WHERE id=?'
       ).get(id) as { sourceType: string; byteSize: number } | undefined
       if (!doc) return reply.code(404).send(fail(4041, '文档不存在'))
-      const capabilityError = await sourceCapabilityError(doc.sourceType, app.deps, doc.byteSize)
+      const capabilityError = await sourceCapabilityError(doc.sourceType, app.deps, doc.byteSize, isProjectScope(db, current.scopeId))
       if (capabilityError) return reply.code(503).send(fail(5033, capabilityError))
       enqueueIngest(db, id)
       app.audit(req, 'doc_reindex', id)
@@ -693,7 +694,7 @@ export function registerDocsRoutes(app: FastifyInstance): void {
           .code(415)
           .send(fail(4152, `新版本必须与旧版本同类型 (${old.sourceType})`))
       }
-      const capabilityError = await sourceCapabilityError(old.sourceType, app.deps)
+      const capabilityError = await sourceCapabilityError(old.sourceType, app.deps, undefined, isProjectScope(db, old.scopeId))
       if (capabilityError) {
         data.file.resume()
         return reply.code(503).send(fail(5033, capabilityError))
@@ -704,7 +705,7 @@ export function registerDocsRoutes(app: FastifyInstance): void {
           .code(413)
           .send(fail(4131, `文件超过上限 ${Math.floor(cfg.maxUploadBytes / 1048576)}MB`))
       }
-      const sizedCapabilityError = await sourceCapabilityError(old.sourceType, app.deps, buf.length)
+      const sizedCapabilityError = await sourceCapabilityError(old.sourceType, app.deps, buf.length, isProjectScope(db, old.scopeId))
       if (sizedCapabilityError) return reply.code(503).send(fail(5033, sizedCapabilityError))
       const hash = createHash('sha256').update(buf).digest('hex')
       const ext = fileName.slice(fileName.lastIndexOf('.') + 1)

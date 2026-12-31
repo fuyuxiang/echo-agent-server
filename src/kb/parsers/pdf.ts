@@ -4,7 +4,7 @@ import type { Parser, ParserUnit } from './types.js'
 import { createOcrClient, type OcrClient } from '../services/ocr.js'
 const MIN_TEXT_LEN = 50
 
-export function createPdfParser(ocr: OcrClient): Parser {
+export function createPdfParser(ocr: OcrClient = createOcrClient(), onMissingText?: () => void): Parser {
   return {
     sourceType: 'pdf',
     async parse(buf) {
@@ -28,6 +28,7 @@ export function createPdfParser(ocr: OcrClient): Parser {
               // OCR 暂时失败时仍保留 PDF 原有的文字层。
             }
           }
+          if (!text) onMissingText?.()
           if (text) units.push({ text, location: { kind: 'page_section', page: page.num } })
         }
         return units

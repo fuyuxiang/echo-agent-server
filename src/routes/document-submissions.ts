@@ -11,6 +11,7 @@ import { sourceTypeFromName, SUPPORTED_EXTENSIONS } from '../kb/ingest/parse.js'
 import { enqueueIngest } from '../kb/ingest/worker.js'
 import { fail, ok } from '../reply.js'
 import { scanDocument, scanNeedsRetry, type ScanReport } from '../security/content-scanner.js'
+import { isProjectScope } from '../projects/document-policy.js'
 import { sourceCapabilityError } from '../kb/ingest/capabilities.js'
 
 const ReviewSchema = z.object({ note: z.string().max(2000).optional() })
@@ -152,7 +153,7 @@ export function registerDocumentSubmissionRoutes(app: FastifyInstance): void {
       documentStatus: existing.status, dedup: true
     }))
     const bytes = await storage.get(source.storageKey)
-    const capabilityError = await sourceCapabilityError(source.sourceType, app.deps, bytes.length)
+    const capabilityError = await sourceCapabilityError(source.sourceType, app.deps, bytes.length, isProjectScope(db, target.id))
     if (capabilityError) return reply.code(503).send(fail(5033, capabilityError))
     const report = await scanDocument(bytes, source.sourceType, cfg)
     const ext = source.storageKey.split('.').at(-1) || source.sourceType
@@ -268,7 +269,7 @@ export function registerDocumentSubmissionRoutes(app: FastifyInstance): void {
           .code(415)
           .send(fail(4151, `不支持的文件类型，当前支持: ${SUPPORTED_EXTENSIONS.join(' ')}`))
       }
-      const capabilityError = await sourceCapabilityError(sourceType, app.deps)
+      const capabilityError = await sourceCapabilityError(sourceType, app.deps, undefined, isProjectScope(db, targetScope))
       if (capabilityError) {
         data.file.resume()
         return reply.code(503).send(fail(5033, capabilityError))
@@ -279,7 +280,7 @@ export function registerDocumentSubmissionRoutes(app: FastifyInstance): void {
           .code(413)
           .send(fail(4131, `文件超过上限 ${Math.floor(cfg.maxUploadBytes / 1048576)}MB`))
       }
-      const sizedCapabilityError = await sourceCapabilityError(sourceType, app.deps, buf.length)
+      const sizedCapabilityError = await sourceCapabilityError(sourceType, app.deps, buf.length, isProjectScope(db, targetScope))
       if (sizedCapabilityError) return reply.code(503).send(fail(5033, sizedCapabilityError))
 
       const rawTitle = fields.title?.value?.trim() || fileName

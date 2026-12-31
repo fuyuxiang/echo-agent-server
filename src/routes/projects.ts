@@ -22,6 +22,7 @@ import { createDocumentFamily } from '../dao/documents.js'
 import { recordProjectEvent, removeProjectMember } from '../dao/projects.js'
 import { enqueueIngest } from '../kb/ingest/worker.js'
 
+import { projectDocumentState } from '../projects/document-policy.js'
 import { sourceCapabilityError } from '../kb/ingest/capabilities.js'
 import { scanDocument } from '../security/content-scanner.js'
 import { canAccessDocument, loadAccessContext } from '../auth/scopes.js'
@@ -146,11 +147,11 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     && (!row.sourceTaskId||visible(row.sourceTaskId))
     ).map(row=>({...row,history:db.prepare('SELECT revision,content,rationale,status,changed_at AS updatedAt FROM project_decision_history WHERE decision_id=? ORDER BY revision DESC LIMIT 100').all(row.id)})),
    comments:db.prepare(`SELECT c.id,c.content,c.created_at AS createdAt,u.display_name AS actorName FROM project_comments c JOIN users u ON u.id=c.actor_id WHERE c.project_id=? ORDER BY c.created_at DESC,c.id DESC LIMIT 100`).all(p.id),
-   assets:db.prepare(`SELECT d.id,d.family_id AS familyId,d.title,d.version,d.status,d.fail_reason AS failReason,d.fts_status AS ftsStatus,d.vector_status AS vectorStatus,
+   assets:(db.prepare(`SELECT d.id,d.family_id AS familyId,d.title,d.version,d.status,d.visual_status AS visualStatus,d.fail_reason AS failReason,d.fts_status AS ftsStatus,d.vector_status AS vectorStatus,
     d.byte_size AS byteSize,d.updated_at AS updatedAt,f.current_document_id AS currentDocumentId
     FROM documents d JOIN document_families f ON f.id=d.family_id WHERE d.scope_id=? AND d.sensitivity<=? AND f.state='active'
     AND d.id=(SELECT x.id FROM documents x WHERE x.family_id=f.id AND x.status!='archived' ORDER BY version DESC,created_at DESC,id DESC LIMIT 1)
-    ORDER BY d.updated_at DESC LIMIT 500`).all(p.scopeId,clearance),
+    ORDER BY d.updated_at DESC LIMIT 500`).all(p.scopeId,clearance) as Parameters<typeof projectDocumentState>[0][]).map(projectDocumentState),
    events:db.prepare(`SELECT e.id,e.kind,e.resource_id AS resourceId,e.created_at AS createdAt,u.display_name AS actorName
     FROM project_events e JOIN users u ON u.id=e.actor_id WHERE project_id=? ORDER BY e.created_at DESC,e.id DESC LIMIT 100`).all(p.id)
   }
@@ -174,7 +175,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)
- route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow(),projectConversation:true,projectChatFiles:true,
+ route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow(),projectConversation:true,projectChatFiles:true,projectDocumentStates:true,
   ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:cfg.projectEchoDocuments,
    ...(app.deps.cfg.documentPlanner && app.deps.cfg.projectEchoDocuments && {documentPlanVersion:1}),
    projectEchoOcrFallback:fallbackOcrHost(app.deps),
@@ -561,7 +562,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
   project(p.id,userId,true)
   const existing=receipt()
   if(existing)return existing
-  const capability=await sourceCapabilityError(sourceType,app.deps,buf.length)
+  const capability=await sourceCapabilityError(sourceType,app.deps,buf.length,true)
   if(capability)throw new ProjectError(503,capability)
   const report=await scanDocument(buf,sourceType,cfg)
   if(report.status!=='passed')throw new ProjectError(422,'文档技术扫描未通过')

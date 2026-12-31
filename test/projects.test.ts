@@ -286,3 +286,29 @@ it('keeps task identity on retry without overwriting state and isolates identiti
  expect(state.tasks).toHaveLength(2)
  expect(db.prepare('SELECT count(*) AS n FROM project_task_requests').get()).toEqual({n:3})
 })
+
+it('archives a project image as a downloadable file without reading or indexing the pixels, even on retry', async () => {
+  const project = await create()
+  const base = '/api/v1/projects/' + project.id
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+  const res = await app.inject({method:'POST', url:base + '/assets', headers:{
+    authorization:'Bearer ' + tokens.a, 'content-type':'multipart/form-data; boundary=sample'
+  }, payload:Buffer.concat([Buffer.from('--sample\r\nContent-Disposition: form-data; name="file"; filename="示例.png"\r\nContent-Type: image/png\r\n\r\n'),png,Buffer.from('\r\n--sample--\r\n')])})
+  expect(res.statusCode).toBe(200)
+  const {docId} = res.json().data
+  const read = async () => (await request('a','GET',base)).json().data.assets[0]
+  expect(await read()).toMatchObject({storageStatus:'saved', indexStatus:'pending'})
+  const caption = vi.fn(), extractFromImage = vi.fn()
+  const worker = {...app.deps, vlmClient:{configured:true,caption}, ocrClient:{configured:true,extractFromImage}}
+  await drain(worker)
+  expect(await read()).toMatchObject({indexStatus:'unavailable',visualStatus:'unavailable',title:'示例.png'})
+  expect((await request('a','GET','/api/v1/docs/' + docId + '/raw')).rawPayload).toEqual(png)
+  expect((await request('outsider','GET','/api/v1/docs/' + docId + '/raw')).statusCode).toBe(404)
+  const {enqueueIngest} = await import('../src/kb/ingest/worker.js')
+  enqueueIngest(db,docId)
+  await drain(worker)
+  expect(caption).not.toHaveBeenCalled()
+  expect(extractFromImage).not.toHaveBeenCalled()
+  expect(db.prepare('SELECT 1 FROM chunks WHERE doc_id=?').get(docId)).toBeUndefined()
+  expect(db.prepare("SELECT 1 FROM audit_logs WHERE action='project_document_index' AND target=?").get(docId)).toBeTruthy()
+})

@@ -171,7 +171,7 @@ async function submission(req: FastifyRequest): Promise<Action> {
 async function scan(s: ProjectServices, title: string, data: Buffer) {
   const type = projectSourceType(title)
   if (!type) throw new ProjectError(415,'不支持此文件类型')
-  const capability = await sourceCapabilityError(type,s.app.deps,data.length)
+  const capability = await sourceCapabilityError(type,s.app.deps,data.length,true)
   if (capability) throw new ProjectError(503,capability)
   if ((await scanDocument(data,type,s.app.deps.cfg)).status !== 'passed') {
     throw new ProjectError(422,'文档技术扫描未通过')

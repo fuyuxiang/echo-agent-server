@@ -20,6 +20,7 @@ export interface ParseResult {
   pageCount: number | null
   pages?: SlideStatus[]
   skipped?: number
+  hasUnindexedImages?: boolean
 }
 
 /**
@@ -149,7 +150,7 @@ export async function parseDocument(
     }
     case 'docx': {
       const units = await docxParser.parse(buf, { docId, fileName })
-      return { blocks: units.map(unitToBlock), pageCount: null }
+      return { blocks: units.map(unitToBlock), pageCount: null, hasUnindexedImages: buf.includes('word/media/') }
     }
     case 'pptx': {
       const { units, pages, skipped } = await readPresentation(buf, { check() {}, describe: services?.describe })
@@ -157,7 +158,7 @@ export async function parseDocument(
     }
     case 'xlsx': {
       const units = await xlsxParser.parse(buf, { docId, fileName })
-      return { blocks: units.map(unitToBlock), pageCount: null }
+      return { blocks: units.map(unitToBlock), pageCount: null, hasUnindexedImages: buf.includes('xl/media/') }
     }
     case 'image': {
       const parser = services?.vlmClient
@@ -181,15 +182,17 @@ export async function parseDocument(
       return { blocks: units.map(unitToBlock), pageCount: null }
     }
     case 'pdf': {
-      const { pdfParser, createPdfParser } = await import('../parsers/pdf.js')
-      const parser = services?.ocrClient ? createPdfParser(services.ocrClient) : pdfParser
+      const { createPdfParser } = await import('../parsers/pdf.js')
+      let hasUnindexedImages = false
+      const parser = services?.ocrClient ? createPdfParser(services.ocrClient)
+        : createPdfParser(undefined, () => { hasUnindexedImages = true })
       const units = await parser.parse(buf, { docId, fileName })
       const pages = new Set(
         units
           .map((u) => (u.location.kind === 'page_section' ? u.location.page : undefined))
           .filter((p): p is number => p != null)
       )
-      return { blocks: units.map(unitToBlock), pageCount: pages.size || null }
+      return { blocks: units.map(unitToBlock), pageCount: pages.size || null, hasUnindexedImages }
     }
     default:
       throw new Error(`暂不支持的文档类型: ${sourceType}`)

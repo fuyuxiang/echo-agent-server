@@ -5,9 +5,10 @@ import type { DB } from '../../db/index.js'
 import type { Config } from '../../config.js'
 import type { Embedder } from '../../models/embedder.js'
 import type { SourceType } from '../types.js'
-import { parseDocument } from './parse.js'
+import { parseDocument, type ParseResult } from './parse.js'
 import { chunkBlocks } from './chunk.js'
-import { indexChunks, validateIngest } from './indexer.js'
+import { isProjectScope, projectDocumentState } from '../../projects/document-policy.js'
+import { deleteChunks, indexChunks, validateIngest } from './indexer.js'
 import { activateDocumentVersion } from '../../dao/documents.js'
 import type { OcrClient } from '../services/ocr.js'
 import type { VlmClient } from '../services/vlm.js'
@@ -44,7 +45,7 @@ export function enqueueIngest(db: DB, docId: string): string {
     if(actor)db.prepare('UPDATE ingest_jobs SET requested_by=? WHERE id=?').run(actor,id)
     db.prepare(
       `UPDATE documents
-          SET status = 'pending', fail_reason = NULL,
+          SET status = 'pending', fail_reason = NULL, visual_status = 'unverified',
               fts_status = 'pending', vector_status = 'pending'
         WHERE id = ?`
     ).run(docId)
@@ -176,18 +177,52 @@ export async function tick(deps: WorkerDeps): Promise<boolean> {
       return true
     }
 
+    const project = isProjectScope(db, doc.scopeId)
+    const record = () => {
+      if (!project) return
+      const state = db.prepare(`SELECT status,fts_status AS ftsStatus,vector_status AS vectorStatus,
+        visual_status AS visualStatus FROM documents WHERE id=?`).get(doc.id) as Parameters<typeof projectDocumentState>[0]
+      const {indexStatus, visualStatus} = projectDocumentState(state)
+      db.prepare(`INSERT INTO audit_logs(id,actor_id,action,target,detail,created_at)
+        VALUES(?,?,'project_document_index',?,?,?)`).run(randomUUID(),owner?.id ?? null,doc.id,JSON.stringify({indexStatus,visualStatus}),Date.now())
+    }
     switch (job.stage) {
       case 'parse': {
         setDocStatus(db, doc.id, 'parsing')
         const cfg = current(deps.cfg)
         const abs = join(cfg.storageDir, doc.storageKey)
-        const result = await parseDocument(abs, doc.sourceType, doc.title, doc.id, {
-          ocrClient: deps.ocrClient ? current(deps.ocrClient) : undefined,
-          vlmClient: deps.vlmClient ? current(deps.vlmClient) : undefined,
-          transcriptionClient: deps.transcriptionClient
-            ? current(deps.transcriptionClient)
-            : undefined
-        })
+        const result: ParseResult = project && doc.sourceType === 'image'
+          ? {blocks: [], pageCount: null}
+          : await parseDocument(abs, doc.sourceType, doc.title, doc.id, {
+            ocrClient: !project && deps.ocrClient ? current(deps.ocrClient) : undefined,
+            vlmClient: !project && deps.vlmClient ? current(deps.vlmClient) : undefined,
+            transcriptionClient: deps.transcriptionClient ? current(deps.transcriptionClient) : undefined
+          })
+        // Project uploads authorize storage and text indexing, never visual analysis.
+        if (!db.prepare("SELECT 1 FROM ingest_jobs WHERE id=? AND state='running'").get(job.id)) return true
+        if (project) {
+          const hasVisual = doc.sourceType === 'image' || doc.sourceType === 'video'
+            || result.pages?.some(page => page.visual || page.status === 'failed' || page.status === 'partial')
+            || result.skipped || result.hasUnindexedImages
+          const visualOnly = !result.blocks.some(block => block.text.trim()) &&
+            (hasVisual || doc.sourceType === 'docx' || doc.sourceType === 'pdf')
+          const visualStatus = visualOnly || hasVisual ? 'unavailable'
+            : ['docx','pdf','xlsx'].includes(doc.sourceType) ? 'unverified' : 'not_required'
+          db.prepare('UPDATE documents SET visual_status=? WHERE id=?').run(visualStatus, doc.id)
+          if (visualOnly) {
+            db.transaction(() => {
+              deleteChunks(db, doc.id)
+              // ready permits versioned access to the saved original. No searchable chunks exist.
+              db.prepare(`UPDATE documents SET status='ready', indexed_at=NULL, updated_at=?,
+                fts_status='failed', vector_status='failed', fail_reason=NULL WHERE id=?`).run(Date.now(), doc.id)
+              activateDocumentVersion(db, doc.id)
+              complete(db, job.id)
+              record()
+            })()
+            parsedCache.delete(doc.id)
+            return true
+          }
+        }
         parsedCache.set(doc.id, result as never)
         advance(db, job.id, 'chunk')
         break
@@ -232,7 +267,7 @@ export async function tick(deps: WorkerDeps): Promise<boolean> {
           doc.id
         )
         if (vectorError) {
-          deps.log?.warn(`向量索引降级(${doc.title}): ${vectorError}`)
+          deps.log?.warn('向量索引降级')
         }
 
         // 后置校验:扫描件 PDF 没有文本层时解析器返回空内容,流程会一路
@@ -255,9 +290,10 @@ export async function tick(deps: WorkerDeps): Promise<boolean> {
           ).run(now, now, doc.id)
           activateDocumentVersion(db, doc.id, now)
           complete(db, job.id)
+          record()
         })()
         parsedCache.delete(doc.id)
-        deps.log?.info?.(`摄取完成: ${doc.title}`)
+        deps.log?.info?.('摄取完成')
         break
       }
     }
