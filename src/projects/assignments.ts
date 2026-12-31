@@ -55,7 +55,7 @@ type Task = z.infer<typeof Item>
 type AssignmentContext = {
   chatFileInputs?: (z.infer<typeof chatFileInputs>[number] & {name:string; mime:string; size:number})[]
   assignmentId?: string; assignmentItemId?: string; creatorId?: string; reviewerId?: string
-  assignmentSources?: SourceRef[]
+  assignmentSources?: SourceRef[]; sourceText?: string
   executor?: 'human' | 'echo'; dueAt?: string; expectedOutputs?: string; sourceMessageIds?: string[]
   expertIds?: string[]; collaboratorIds?: string[]; dependencyIds?: string[]; inputResources?: Input[]
 }
@@ -80,8 +80,10 @@ function checkInputs(db: DB, p: Project, inputs: Input[]) {
 }
 
 export function assignmentFields(db: DB, projectId: string, taskId: string): AssignmentContext {
-  const row = db.prepare(`SELECT c.*,t.created_by,t.source_message_id,a.sources_json FROM project_task_context c
+  const row = db.prepare(`SELECT c.*,t.created_by,t.source_message_id,a.sources_json,m.text AS source_text FROM project_task_context c
     JOIN project_tasks t ON t.id=c.task_id LEFT JOIN project_assignments a ON a.id=c.assignment_id AND a.project_id=t.project_id
+    LEFT JOIN project_chat_messages m ON m.project_id=t.project_id AND m.id=t.source_message_id
+      AND m.revision=c.source_revision AND m.withdrawn_at IS NULL
     WHERE t.project_id=? AND t.id=?`)
     .get(projectId,taskId) as Record<string, string> | undefined
   if (!row) return {}
@@ -93,6 +95,7 @@ export function assignmentFields(db: DB, projectId: string, taskId: string): Ass
     WHERE i.task_id=? AND i.revoked=0 ORDER BY i.position`).all(taskId) as NonNullable<AssignmentContext['chatFileInputs']>
   if (!messages.length && row.source_message_id) messages.push(row.source_message_id)
   return {
+    sourceText: row.source_text ?? undefined,
     assignmentId: row.assignment_id ?? undefined, assignmentItemId: row.item_id ?? undefined,
     assignmentSources: row.sources_json && row.sources_json !== '[]' ? JSON.parse(row.sources_json) : undefined,
     reviewerId: row.reviewer_id ?? undefined, creatorId: row.created_by, dueAt: row.due_at ?? undefined,
@@ -114,6 +117,10 @@ export function taskDocumentGuards(db: DB, projectId: string, taskId: string) {
   const documents = new Set(files.map(file => file.id))
   const sources = new Set<string>(row.sources ? JSON.parse(row.sources) : [])
   if (row.origin) sources.add(row.origin)
+  // The summary and its direct parent can depend on different documents.
+  for (const message of db.prepare('SELECT DISTINCT message_id FROM project_task_chat_files WHERE task_id=?').pluck().all(taskId)) {
+    sources.add(message as string)
+  }
   if (sources.size) {
     const statement = db.prepare(`SELECT document_guards_json AS guards,attachments_json AS attachments
       FROM project_chat_messages WHERE project_id=? AND id=?`)
@@ -128,13 +135,24 @@ export function taskDocumentGuards(db: DB, projectId: string, taskId: string) {
 }
 
 export function taskChatFilesVisible(db: DB, projectId: string, taskId: string) {
+  // The same visibility check serves the task, conversation references and claims.
+  if (db.prepare(`SELECT 1 FROM project_task_context c JOIN project_tasks t ON t.id=c.task_id
+      LEFT JOIN project_chat_messages m ON m.id=t.source_message_id AND m.project_id=t.project_id
+      WHERE c.task_id=? AND t.project_id=? AND c.source_revision IS NOT NULL
+        AND (m.revision IS NOT c.source_revision OR m.withdrawn_at IS NOT NULL OR EXISTS (
+          SELECT 1 FROM json_each(m.message_guards_json) g
+          LEFT JOIN project_chat_messages original ON original.id=json_extract(g.value,'$[0]') AND original.project_id=t.project_id
+          WHERE original.revision IS NOT json_extract(g.value,'$[1]') OR original.withdrawn_at IS NOT NULL))`)
+      .get(taskId,projectId)) return false
   return !db.prepare(`SELECT 1 FROM project_task_chat_files i JOIN project_tasks t ON t.id=i.task_id
+      LEFT JOIN project_chat_messages origin ON origin.id=t.source_message_id AND origin.project_id=t.project_id
       LEFT JOIN project_chat_messages m ON m.id=i.message_id AND m.project_id=t.project_id
       LEFT JOIN project_chat_files f ON f.message_id=m.id AND f.id=i.file_id
       LEFT JOIN project_members pm ON pm.project_id=t.project_id AND pm.user_id=t.created_by
       LEFT JOIN users u ON u.id=pm.user_id
       WHERE i.task_id=? AND t.project_id=? AND (i.revoked=1 OR f.id IS NULL OR m.withdrawn_at IS NOT NULL
-        OR m.revision<>i.revision OR m.author_id<>t.created_by OR t.assignee_id IS NOT t.created_by
+        OR m.revision<>i.revision OR m.author_kind<>'human' OR m.author_id<>t.created_by OR t.assignee_id IS NOT t.created_by
+        OR (origin.id IS NOT m.id AND (origin.author_kind IS NOT 'echo' OR origin.reply_to IS NOT m.id))
         OR u.id IS NULL OR u.status<>'active' OR pm.role NOT IN ('admin','collaborator')) LIMIT 1`).get(taskId,projectId)
 }
 
@@ -303,7 +321,11 @@ function validateItems(s: ProjectServices, p: Project, tasks: Task[], sources: S
   }
 }
 
-export function requireTaskChatFiles(s: ProjectServices) {
+export function requireTaskChatFiles(s: ProjectServices, taskId?: string) {
+  if (taskId && !s.app.deps.cfg.projectTaskReplyFiles && s.db.prepare(`SELECT 1 FROM project_task_chat_files i
+    JOIN project_tasks t ON t.id=i.task_id WHERE t.id=? AND i.message_id IS NOT t.source_message_id`).get(taskId)) {
+    throw new ProjectError(409,'从摘要引用原附件已停用，请刷新项目后核对输入')
+  }
   if (!s.app.deps.cfg.projectTaskChatFiles) throw new ProjectError(409,'任务群附件已停用，请刷新项目后核对输入')
 }
 
@@ -319,7 +341,11 @@ function createBatch(s: ProjectServices, p: Project, user: string, input: z.infe
   if (withFiles?.chatFileInputs) {
     requireTaskChatFiles(s)
     if (mode !== 'single' || !sources[0] || withFiles.executor !== 'echo') throw new ProjectError(400,'请从一条消息创建单个 Echo 任务')
-    const origin = conversation.assertMessage(p, sources[0].id)
+    const source = conversation.assertMessage(p, sources[0].id)
+    const reply = source.authorKind === 'echo' && source.authorId === 'echo' && source.replyTo
+    if (reply && !s.app.deps.cfg.projectTaskReplyFiles) throw new ProjectError(409,'从摘要引用原附件已停用')
+    // Resolve exactly one direct reply on the server. Never follow a caller-supplied chain.
+    const origin = reply ? conversation.assertMessage(p, reply) : source
     if (origin.authorKind !== 'human' || origin.authorId !== user || withFiles.assigneeId !== user) {
       throw new ProjectError(403,'仅可将本人发送的群附件用于本人负责的任务')
     }
@@ -354,13 +380,14 @@ function createBatch(s: ProjectServices, p: Project, user: string, input: z.infe
   const addTask = db.prepare(`INSERT INTO project_tasks(id,project_id,title,description,acceptance,assignee_id,created_by,updated_by,
     created_at,updated_at,source_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
   const addContext = db.prepare(`INSERT INTO project_task_context(task_id,assignment_id,item_id,executor,reviewer_id,due_at,
-    expected_outputs,expert_ids,collaborator_ids,source_message_ids,input_resources) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+    expected_outputs,expert_ids,collaborator_ids,source_message_ids,input_resources,source_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
   for (const [index, item] of tasks.entries()) {
     const taskId = ids.get(item.id)!
     addTask.run(taskId,p.id,item.title,item.description,item.acceptance,item.assigneeId || null,user,user,
       now + index,now + index,item.sourceMessageIds.at(-1) ?? null)
     addContext.run(taskId,id,item.id,item.executor,item.reviewerId || null,item.dueAt || null,item.expectedOutputs,
-      JSON.stringify(item.expertIds),JSON.stringify(item.collaboratorIds),JSON.stringify(item.sourceMessageIds),JSON.stringify(item.inputResources))
+      JSON.stringify(item.expertIds),JSON.stringify(item.collaboratorIds),JSON.stringify(item.sourceMessageIds),JSON.stringify(item.inputResources),
+      mode === 'single' && item.executor === 'echo' ? sources[0]?.revision ?? null : null)
     item.chatFileInputs?.forEach((file,position) => {
       db.prepare('INSERT INTO project_task_chat_files(task_id,position,message_id,revision,file_id) VALUES(?,?,?,?,?)')
         .run(taskId,position,file.messageId,file.revision,file.fileId)

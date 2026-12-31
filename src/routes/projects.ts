@@ -67,7 +67,7 @@ const DecisionInput = z.object({
 export function registerProjectRoutes(app: FastifyInstance): void {
  const { db, cfg, storage } = app.deps
  const workflow = () => ({projectChatFileList:true,projectChatFilePromotion:cfg.projectChatFilePromotion,assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,
-  ...(cfg.projectTaskChatFiles && {projectTaskChatFiles:true})})
+  ...(cfg.projectTaskChatFiles && {projectTaskChatFiles:true,projectTaskReplyFiles:cfg.projectTaskReplyFiles})})
  const conversation = new ProjectConversation(app)
  app.addHook('onReady',async()=>conversation.start())
  app.addHook('onClose',async()=>conversation.stop())

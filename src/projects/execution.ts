@@ -94,7 +94,7 @@ export function registerExecution(s:S) {
     const input=z.object({sessionId:uuid,expectedRevision:revision,messageId:uuid,revision}).strict().parse(req.body)
     return db.transaction(()=>{
       const user=actor(req), p=project(pid(req),user,true)
-      requireTaskChatFiles(s)
+      requireTaskChatFiles(s,taskId)
       const task=current(s,p,taskId), held=claim(s,p,taskId)
       if(task.assigneeId!==user) throw new ProjectError(403,'只有当前负责人可准备任务群附件')
       if(!held || held.actorId!==user || held.sessionId!==input.sessionId || held.runId || held.expiresAt<=Date.now()
@@ -120,7 +120,7 @@ export function registerExecution(s:S) {
       const task=current(s,p,taskId)
       const fields=assignmentFields(db,p.id,taskId)
       if(task.assigneeId!==user || fields.executor!=='echo') throw new ProjectError(403,'仅负责人可授权 Echo 执行本人任务')
-      if(fields.chatFileInputs) requireTaskChatFiles(s)
+      if(fields.chatFileInputs) requireTaskChatFiles(s,taskId)
       checkFileSelection(fields,files)
       if(task.status!=='pending'||task.revision!==expectedRevision) throw new ProjectError(409,'只可授权当前尚未启动的任务')
       assertFree(s,p,taskId)
@@ -198,7 +198,7 @@ export function reserveExecution(s:S,p:Project,id:string,user:string,input:z.inf
   if(stage && stage!=='returned')throw new ProjectError(409,'已有成果等待审核或发布')
   if(fields.assignmentId && task.assigneeId && task.assigneeId!==user) throw new ProjectError(403,'请先由负责人转交任务')
   checkFileSelection(fields,input.chatFileInputs)
-  if(fields.chatFileInputs) requireTaskChatFiles(s)
+  if(fields.chatFileInputs) requireTaskChatFiles(s,id)
   if(fields.chatFileInputs && !input.sessionId) throw new ProjectError(409,'请从绑定的执行会话接手群附件任务')
   const request=grant(s,p,id)
   if(input.grantId||input.deviceId||request){
@@ -223,7 +223,7 @@ export function admitExecution(s:S,p:Project,user:string,input:{taskId:string;se
   if(held && (held.actorId!==user||held.revision!==task.revision||held.runId||held.sessionId!==sessionId||held.expiresAt<=Date.now()))
     throw new ProjectError(409,'本次执行权已失效或已被使用，请重新接手')
   const fields=assignmentFields(s.db,p.id,id)
-  if(fields.chatFileInputs) requireTaskChatFiles(s)
+  if(fields.chatFileInputs) requireTaskChatFiles(s,id)
   if(held && fields.chatFileInputs && s.db.prepare(`SELECT 1 FROM project_task_chat_files
     WHERE task_id=? AND downloaded_revision IS NOT ? LIMIT 1`).get(id,task.revision)) {
     throw new ProjectError(409,'尚未取得本轮确认的全部群附件，未启动执行')

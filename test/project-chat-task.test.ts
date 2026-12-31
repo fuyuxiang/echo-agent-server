@@ -318,3 +318,98 @@ it('creates one report, runs once on reconnect and makes only the explicitly pub
   expect(published).toHaveLength(1)
   expect(published[0].references).toMatchObject([{kind:'task',id:taskId},{kind:'document',id:releases[0].json().data.delivery.documentId}])
 },30000)
+
+// The answer is inserted as the server worker would persist it. No real model or quota required.
+function echoReply(source: {id:string;revision:number}, text='本次到场率 90%，后续安排已确认。') {
+  const id=randomUUID()
+  db.prepare(`INSERT INTO project_chat_messages(id,project_id,author_kind,author_id,author_name,text,
+    reply_to,root_id,message_guards_json,created_at) VALUES (?,?,'echo','echo','Echo',?,?,?,?,?)`)
+    .run(id,projectId,text,source.id,source.id,JSON.stringify([[source.id,source.revision]]),Date.now())
+  return {id,revision:1,text}
+}
+
+async function replyDraft(selection:number[],user='member'){
+  const {message}=await draft(user)
+  const source=echoReply(message)
+  const files=selection.map(n=>({fileId:message.files[n].id,messageId:message.id,revision:message.revision}))
+  const payload={
+    mode:'single',clientRequestId:randomUUID(),sources:[{id:source.id,revision:source.revision}],
+    tasks:[{id:'report',title:'活动复盘',description:'制作一页 Word',executor:'echo',assigneeId:ids.member,
+      sourceMessageIds:[source.id],...(files.length?{chatFileInputs:files}:{})}]
+  }
+  return {source,files,payload,message}
+}
+
+it.each([[],[0],[1],[0,1]].map(selected=>({selected})))('authorizes exactly the selected direct parent files $selected while preserving summary and editable requirements',async({selected})=>{
+  const {source,files,payload}=await replyDraft(selected)
+  const url=base+'/assignments'
+  const created=await request('member','POST',url,payload)
+  expect(created.statusCode,created.body).toBe(200)
+  const taskId=created.json().data.tasks[0].id
+  expect((await request('member','POST',url,payload)).json().data).toEqual(created.json().data)
+  const snap=await snapshot('member')
+  expect(snap.projectTaskReplyFiles).toBe(true)
+  expect(snap.tasks).toHaveLength(1)
+  expect(snap.tasks[0]).toMatchObject({id:taskId,sourceMessageId:source.id,sourceText:source.text,description:'制作一页 Word'})
+  expect(snap.tasks[0].chatFileInputs??[]).toMatchObject(files)
+  expect(snap.tasks[0].assignmentSources).toBeUndefined()
+  const path=base+'/tasks/'+taskId,sessionId=randomUUID()
+  const claim=await request('member','POST',path+'/claim',{sessionId,expectedRevision:1,...(files.length?{chatFileInputs:files}:{})})
+  expect(claim.statusCode,claim.body).toBe(200)
+  for(const file of files){
+    const r=await request('member','POST',path+'/chat-files/'+file.fileId,{sessionId,expectedRevision:2,messageId:file.messageId,revision:file.revision})
+    expect(r.statusCode,r.body).toBe(200)
+  }
+  const run=await request('member','POST',base+'/runs',{runId:randomUUID(),taskId,sessionId,status:'running'})
+  expect(run.statusCode,run.body).toBe(200)
+  expect((await receipts(source.id)).at(-1)?.references[0]?.id).toBe(taskId)
+})
+
+it('forbids borrowing files from another sender, a sibling, a nested reply, or a modified source',async()=>{
+  const {payload,source,files,message}=await replyDraft([1])
+  const post=(draft:unknown)=>request('member','POST',base+'/assignments',draft)
+  const other=await replyDraft([1],'owner')
+  expect((await post(other.payload)).statusCode).toBe(403)
+  const peer=await replyDraft([1])
+  const item=payload.tasks[0]
+  for(const invalid of [peer.files,[{...files[0],revision:2}],[{...files[0],fileId:peer.files[0].fileId}]]){
+    expect((await post({...payload,tasks:[{...item,chatFileInputs:invalid}]})).statusCode).toBe(409)
+  }
+  const nested=echoReply(source)
+  expect((await post({...payload,sources:[{id:nested.id,revision:1}],tasks:[{...item,sourceMessageIds:[nested.id]}]})).statusCode).toBeGreaterThanOrEqual(400)
+  expect((await post({...payload,sources:[{id:source.id,revision:2}]})).statusCode).toBe(409)
+  await request('member','PATCH',base+'/conversation/'+message.id,{expectedRevision:1,text:'已更改'})
+  expect((await post(payload)).statusCode).toBeGreaterThanOrEqual(400)
+  expect((await snapshot()).tasks).toEqual([])
+})
+
+it.each(['summary','parent','parent-access'])('rechecks %s when the file is claimed and when the run is admitted',async change=>{
+  const {payload,source,files,message}=await replyDraft([1])
+  const created=await request('member','POST',base+'/assignments',payload)
+  expect(created.statusCode,created.body).toBe(200)
+  const taskId=created.json().data.tasks[0].id
+  const path=base+'/tasks/'+taskId,sessionId=randomUUID()
+  const claim=await request('member','POST',path+'/claim',{sessionId,expectedRevision:1,chatFileInputs:files})
+  expect(claim.statusCode,claim.body).toBe(200)
+  const url=path+'/chat-files/'+files[0].fileId,body={sessionId,expectedRevision:2,messageId:message.id,revision:1}
+  if(change!=='parent-access')expect((await request('member','POST',url,body)).statusCode).toBe(200)
+  if(change==='parent-access')db.prepare('UPDATE project_chat_messages SET document_guards_json=? WHERE id=?').run(JSON.stringify([randomUUID()]),message.id)
+  else db.prepare('UPDATE project_chat_messages SET revision=revision+1 WHERE id=?').run(change==='parent'?message.id:source.id)
+  expect((await request('member','POST',url,body)).statusCode).toBeGreaterThanOrEqual(400)
+  expect((await request('member','POST',base+'/runs',{runId:randomUUID(),sessionId,taskId,status:'running'})).statusCode).toBeGreaterThanOrEqual(400)
+  expect((await snapshot()).tasks).toEqual([])
+  expect((await receipts(source.id))[0]?.references??[]).toHaveLength(0)
+})
+
+it('turns off reply authorizations independently from direct file tasks',async()=>{
+  const {payload,files}=await replyDraft([1])
+  const r=await request('member','POST',base+'/assignments',payload)
+  expect(r.statusCode,r.body).toBe(200)
+  const path=base+'/tasks/'+r.json().data.tasks[0].id
+  app.deps.cfg.projectTaskReplyFiles=false
+  expect((await snapshot()).projectTaskReplyFiles).not.toBe(true)
+  expect((await request('member','POST',base+'/assignments',payload)).statusCode).toBe(409)
+  expect((await request('member','POST',path+'/claim',{expectedRevision:1,sessionId:randomUUID(),chatFileInputs:files})).statusCode).toBe(409)
+  const direct=await draft()
+  expect((await request('member','POST',base+'/assignments',direct.body)).statusCode).toBe(200)
+})
