@@ -1,3 +1,4 @@
+import { promotedDocument } from './chat-promotion.js'
 import { z } from 'zod'
 import { projectAudienceClearance } from './conversation-settings.js'
 import type { ProjectServices } from './services.js'
@@ -42,7 +43,9 @@ export function registerChatLibrary(s: ProjectServices) {
       total++
       if (file.sequence > sequence || file.sequence === sequence && index <= position) continue
       if (items.length === limit) { nextCursor = last; continue }
-      items.push({ ...file, canPromote: file.authorId === user && p.role !== 'viewer' })
+      const promoted = promotedDocument(s, p, file.id, user)
+      const canPromote = s.app.deps.cfg.projectChatFilePromotion && file.authorId === user && p.role !== 'viewer' && (promoted === undefined || !!promoted?.removed)
+      items.push({ ...file, canPromote, promoted: promoted ?? undefined })
       last = file.sequence + ':' + index
     }
     return { items, total, nextCursor }

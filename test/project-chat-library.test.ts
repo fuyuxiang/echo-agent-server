@@ -83,3 +83,128 @@ it('filters hidden messages before pagination and revokes links on withdrawal or
   db.prepare('DELETE FROM project_members WHERE project_id=? AND user_id=?').run(projectId,ids.reader)
   expect((await request('reader','GET',base+'/chat-files')).statusCode).toBe(404)
 })
+
+function promotion(message: {id:string;revision:number;files:Array<{id:string}>}) {
+  const fileId=message.files[0].id
+  const path=base+'/chat-files/'+fileId+'/promote'
+  const body={messageId:message.id,revision:message.revision,clientRequestId:randomUUID()}
+  const run=(extra={},user='member')=>request(user,'POST',path,{...body,...extra})
+  return {path,body,run,fileId}
+}
+
+it('promotes once across clients and keeps an independent document when the source is withdrawn',async()=>{
+  const m=await send()
+  const {run,fileId}=promotion(m)
+  const responses=await Promise.all([run(),run({clientRequestId:randomUUID()})])
+  for(const r of responses)expect(r.statusCode,r.body).toBe(200)
+  const receipt=responses[0].json().data
+  expect(receipt).toMatchObject({version:1,status:'pending',docId:expect.any(String),familyId:expect.any(String)})
+  expect(responses.map(r=>r.json().data.reused).sort()).toEqual([false,true])
+  expect(responses[1].json().data.docId).toBe(receipt.docId)
+  expect((await run()).json().data).toEqual({...receipt,reused:true})
+  expect((await run({name:'重命名.txt'})).statusCode).toBe(409)
+  expect(db.prepare('SELECT COUNT(*) FROM ingest_jobs').pluck().get()).toBe(1)
+  expect(db.prepare('SELECT COUNT(*) FROM project_chat_messages').pluck().get()).toBe(1)
+  const snap=await snapshot('reader')
+  expect(snap.projectChatFilePromotion).toBe(true)
+  expect(snap.assets).toEqual([expect.objectContaining({id:receipt.docId,chatSource:{messageId:m.id,fileId,revision:1}})])
+  expect((await list('reader')).items[0]).toMatchObject({id:fileId,canPromote:false,promoted:{docId:receipt.docId,version:1}})
+  expect((await request('member','DELETE',base+'/conversation/'+m.id+'?expectedRevision=1')).statusCode).toBe(200)
+  expect(await list()).toEqual({items:[],total:0})
+  expect((await run()).statusCode).toBeGreaterThanOrEqual(400)
+  const doc=(await snapshot()).assets[0]
+  expect(doc.id).toBe(receipt.docId)
+  expect(doc.chatSource).toBeUndefined()
+  const key=db.prepare('SELECT storage_key FROM documents WHERE id=?').pluck().get(doc.id) as string
+  expect((await app.deps.storage.get(key)).toString()).toBe('仅随群消息传输')
+})
+
+it('requires the writable sender and exact project, source, version and file type',async()=>{
+  const m=await send(), other=await send()
+  const {run,path,body}=promotion(m)
+  expect((await run({},'owner')).statusCode).toBe(403)
+  expect((await run({},'reader')).statusCode).toBe(403)
+  expect((await run({messageId:other.id})).statusCode).toBeGreaterThanOrEqual(400)
+  expect((await run({revision:2})).statusCode).toBe(409)
+  for(const bad of [{url:'https://example.org'},{name:'../escape.txt'},{name:'reload.gif'}]){
+    expect((await run(bad)).statusCode).toBe(400)
+  }
+  const foreign=(await request('member','POST','/api/v1/projects',{name:'同名其他项目'})).json().data.id
+  expect((await request('member','POST',path.replace(projectId,foreign),body)).statusCode).toBeGreaterThanOrEqual(400)
+  app.deps.cfg.maxUploadBytes=1
+  expect((await run()).statusCode).toBe(413)
+  expect((await snapshot()).assets).toHaveLength(0)
+})
+
+it('resolves a name collision only by explicit rename, and does not resurrect a deleted document on replay',async()=>{
+  const first=promotion(await send()), second=promotion(await send())
+  const doc=(await first.run()).json().data
+  expect((await second.run()).statusCode).toBe(409)
+  expect((await second.run({name:'新报告.txt'})).statusCode).toBe(200)
+  db.prepare("UPDATE documents SET status='archived' WHERE id=?").run(doc.docId)
+  expect((await first.run()).statusCode).toBe(409)
+  expect((await list()).items[1].promoted.removed).toBe(true)
+  expect((await snapshot()).assets).toHaveLength(1)
+  const replaced=(await first.run({clientRequestId:randomUUID()})).json().data
+  expect(replaced.docId).not.toBe(doc.docId)
+  expect((await first.run()).statusCode).toBe(409)
+  expect((await snapshot()).assets).toHaveLength(2)
+})
+
+it.each(['withdraw','revoke'])('discards staged bytes if authority changes before commit (%s)',async change=>{
+  const m=await send()
+  const {run}=promotion(m)
+  const storage=app.deps.storage
+  const put=storage.put.bind(storage)
+  let key=''
+  storage.put=async(...args)=>{
+    key=await put(...args)
+    if(change==='withdraw') await request('member','DELETE',base+'/conversation/'+m.id+'?expectedRevision=1')
+    else db.prepare("UPDATE project_members SET role='viewer' WHERE user_id=?").run(ids.member)
+    return key
+  }
+  expect((await run()).statusCode).toBeGreaterThanOrEqual(400)
+  expect(key).not.toBe('')
+  await expect(storage.get(key)).rejects.toMatchObject({code:'ENOENT'})
+  expect((await snapshot()).assets).toHaveLength(0)
+  expect(db.prepare('SELECT count(*) FROM ingest_jobs').pluck().get()).toBe(0)
+})
+
+it('retries a failed index without a new version, even with no source message',async()=>{
+  const m=await send('member',[png])
+  const {run}=promotion(m)
+  const saved=await run()
+  expect(saved.statusCode,saved.body).toBe(200)
+  const id=saved.json().data.docId
+  db.prepare("UPDATE documents SET status='failed',fail_reason='测试失败' WHERE id=?").run(id)
+  db.prepare("UPDATE ingest_jobs SET state='failed' WHERE doc_id=?").run(id)
+  expect((await run()).json().data).toMatchObject({reused:true,status:'failed',docId:id})
+  await request('member','DELETE',base+'/conversation/'+m.id+'?expectedRevision=1')
+  expect((await snapshot('reader')).assets[0].canReindex).not.toBe(true)
+  expect((await snapshot('member')).assets[0].canReindex).toBe(true)
+  const retry=(user='member',version=1)=>request(user,'POST',base+'/assets/'+id+'/reindex',{version})
+  expect((await retry('reader')).statusCode).toBe(403)
+  expect((await retry('member',2)).statusCode).toBe(409)
+  expect((await retry()).json().data).toMatchObject({docId:id,status:'pending'})
+  expect((await retry()).statusCode).toBe(409)
+  expect(db.prepare('SELECT count(*) FROM ingest_jobs').pluck().get()).toBe(1)
+  expect((await snapshot()).assets).toEqual([expect.objectContaining({id,status:'pending',version:1})])
+})
+
+it('hides inaccessible target links, and disables conversion without disabling file sharing',async()=>{
+  const m=await send()
+  const {run}=promotion(m)
+  app.deps.cfg.projectChatFilePromotion=false
+  expect((await run()).statusCode).toBe(409)
+  expect((await list()).items[0].canPromote).toBe(false)
+  app.deps.cfg.projectChatFilePromotion=true
+  const saved=await run()
+  expect(saved.statusCode,saved.body).toBe(200)
+  db.prepare("UPDATE documents SET sensitivity=2 WHERE id=?").run(saved.json().data.docId)
+  db.prepare("UPDATE users SET clearance=0 WHERE id=?").run(ids.member)
+  const file=(await list()).items[0]
+  expect(file.promoted).toBeUndefined()
+  expect(file.canPromote).toBe(false)
+  expect((await run({clientRequestId:randomUUID()})).statusCode).toBe(403)
+  expect((await snapshot('member')).assets).toHaveLength(0)
+})

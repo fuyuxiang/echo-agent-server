@@ -1,3 +1,4 @@
+import { registerChatPromotion, projectAssetOrigins } from '../projects/chat-promotion.js'
 import { registerChatLibrary } from '../projects/chat-library.js'
 import {projectSourceType,ProjectError,type Project,type Role,type ProjectServices} from '../projects/services.js'
 import {registerAssignments,assignmentFields,assignmentVisible,postTaskProgress} from '../projects/assignments.js'
@@ -65,7 +66,7 @@ const DecisionInput = z.object({
 
 export function registerProjectRoutes(app: FastifyInstance): void {
  const { db, cfg, storage } = app.deps
- const workflow = () => ({projectChatFileList:true,assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,
+ const workflow = () => ({projectChatFileList:true,projectChatFilePromotion:cfg.projectChatFilePromotion,assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,
   ...(cfg.projectTaskChatFiles && {projectTaskChatFiles:true})})
  const conversation = new ProjectConversation(app)
  app.addHook('onReady',async()=>conversation.start())
@@ -147,11 +148,11 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     && (!row.sourceTaskId||visible(row.sourceTaskId))
     ).map(row=>({...row,history:db.prepare('SELECT revision,content,rationale,status,changed_at AS updatedAt FROM project_decision_history WHERE decision_id=? ORDER BY revision DESC LIMIT 100').all(row.id)})),
    comments:db.prepare(`SELECT c.id,c.content,c.created_at AS createdAt,u.display_name AS actorName FROM project_comments c JOIN users u ON u.id=c.actor_id WHERE c.project_id=? ORDER BY c.created_at DESC,c.id DESC LIMIT 100`).all(p.id),
-   assets:(db.prepare(`SELECT d.id,d.family_id AS familyId,d.title,d.version,d.status,d.visual_status AS visualStatus,d.fail_reason AS failReason,d.fts_status AS ftsStatus,d.vector_status AS vectorStatus,
+   assets:(db.prepare(`SELECT d.id,d.owner_id AS ownerId,(SELECT display_name FROM users WHERE id=d.owner_id) AS ownerName,d.family_id AS familyId,d.title,d.version,d.status,d.visual_status AS visualStatus,d.fail_reason AS failReason,d.fts_status AS ftsStatus,d.vector_status AS vectorStatus,
     d.byte_size AS byteSize,d.updated_at AS updatedAt,f.current_document_id AS currentDocumentId
     FROM documents d JOIN document_families f ON f.id=d.family_id WHERE d.scope_id=? AND d.sensitivity<=? AND f.state='active'
     AND d.id=(SELECT x.id FROM documents x WHERE x.family_id=f.id AND x.status!='archived' ORDER BY version DESC,created_at DESC,id DESC LIMIT 1)
-    ORDER BY d.updated_at DESC LIMIT 500`).all(p.scopeId,clearance) as Parameters<typeof projectDocumentState>[0][]).map(projectDocumentState),
+    ORDER BY d.updated_at DESC LIMIT 500`).all(p.scopeId,clearance) as (Parameters<typeof projectDocumentState>[0] & {familyId:string;ownerId:string|null})[]).map(projectDocumentState).map(projectAssetOrigins(services,p,userId)),
    events:db.prepare(`SELECT e.id,e.kind,e.resource_id AS resourceId,e.created_at AS createdAt,u.display_name AS actorName
     FROM project_events e JOIN users u ON u.id=e.actor_id WHERE project_id=? ORDER BY e.created_at DESC,e.id DESC LIMIT 100`).all(p.id)
   }
@@ -172,6 +173,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  }
  const services:ProjectServices={app,db,route,actor,pid,project,conversation,event,snapshot}
  registerChatLibrary(services)
+ registerChatPromotion(services)
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)
