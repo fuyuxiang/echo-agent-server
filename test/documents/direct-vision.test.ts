@@ -108,6 +108,11 @@ it('sends image-only attachments once in selection order, keeping images out of 
   expect(caption).not.toHaveBeenCalled()
   expect(reply.text).toContain('主模型已看图')
   expect(reply.references).toHaveLength(2)
+  expect(reply.documentReceipts).toHaveLength(2)
+  expect(reply.documentReceipts[0]).toMatchObject({revision:1,model:'model',title:'附件 1 · 图.png',
+    textSent:false,textPages:[],images:[{form:'embeddedImage',page:1,prepared:true,sent:true,checked:true}]})
+  expect(reply.documentReceipts[1].fileId).not.toEqual(reply.documentReceipts[0].fileId)
+  expect(JSON.stringify(reply.documentReceipts)).not.toMatch(/图中实际42|base64|secret|bytes/)
   const ledger = db.prepare("SELECT user_id,units_json FROM model_calls WHERE source='project_conversation'").all() as any[]
   expect(ledger).toHaveLength(2)
   expect(ledger[0].user_id).toBeTruthy()
@@ -122,6 +127,8 @@ it('never accepts a fabricated page as image evidence', async()=>{
   expect(reply.text).toContain('未取得有效')
   expect(reply.text).not.toMatch(/已看图|伪造结论/)
   expect(reply.references).toEqual([])
+  expect(reply.documentReceipts[0].images).toMatchObject([{prepared:true,sent:true,checked:false}])
+  expect(reply.documentReceipts[0].gaps.join('')).toContain('回执')
 })
 
 it('batches single-image observations and labels the absence of a joint view', async()=>{
@@ -172,6 +179,7 @@ it('blocks oversized pixel dimensions before decoding or sending the image', asy
   file.base64 = data.toString('base64')
   const reply = await answer(await send([file]))
   expect(reply.text).toContain('图片尺寸')
+  expect(reply.documentReceipts[0].images).toMatchObject([{prepared:false,sent:false,checked:false}])
   expect(inputs).toHaveLength(0)
   expect(caption).not.toHaveBeenCalled()
 })
@@ -182,6 +190,8 @@ it('pairs the scanned PDF page with its source label without sending original fi
     '@Echo 读第1页的编号和位置'))
   expect(inputs).toHaveLength(1)
   expect(JSON.parse(inputs[0].content[1].text)).toMatchObject({page:1,form:'pageImage'})
+  expect(reply.documentReceipts[0]).toMatchObject({requestedPages:[1],
+    images:[{page:1,form:'pageImage',prepared:true,sent:true,checked:true}]})
   expect(inputs[0].content[2].image_url.url).toMatch(/^data:image\//)
   expect(JSON.stringify(inputs)).not.toMatch(/application\/pdf|JVBERi0/)
   expect(reply.text).toMatch(/主模型已看图.*第 1 页/)
@@ -273,8 +283,64 @@ it('rejects a page number borrowed from another attachment even when the image i
     documentRevision:(await app.inject({url:path+'/settings',headers})).json().data.documentCapabilities.revision,
     observations:[{fileId:'b',messageId:'m',title:'附件 2 · deck.pptx',page:3,text:'摘录'}],
     visuals:[{fileId:'a',messageId:'m',title:'附件 1 · a.png',id:'e1',page:1,form:'embeddedImage',
+      receipt:{form:'embeddedImage',page:1,prepared:true,sent:false,checked:false},
       mime:'image/png',bytes:Buffer.from(image('a.png').base64,'base64')}]
   })
   expect(reply.text).toContain('回答引用了本轮未核对的材料')
   expect(reply.text).not.toContain('附件1第3页已核对')
+})
+
+it('keeps a material out of the reading receipt after its source becomes invisible',async()=>{
+  const id = await send()
+  expect((await answer(id)).documentReceipts[0].messageId).toBe(id)
+  const res = await app.inject({method:'DELETE',url:path+'/'+id+'?expectedRevision=1',headers})
+  expect(res.statusCode).toBe(200)
+  expect(await answer(id)).not.toHaveProperty('documentReceipts')
+})
+
+it('distinguishes a prepared image from a request rejected by the gateway',async()=>{
+  intercept(()=>new Response(null,{status:429}))
+  const reply = await answer(await send())
+  expect(reply.documentReceipts[0].images).toMatchObject([{prepared:true,sent:false,checked:false}])
+  expect(reply.documentReceipts[0].gaps.join('')).toContain('限额')
+  expect(caption).not.toHaveBeenCalled()
+})
+
+it.each([['unknown','尚未确认'],['unsupported','不支持识图'],['temporary','暂时无法']] as const)(
+  'keeps the granted text path with explicit limits for %s models',async(status,reason)=>{
+    const {deck} = await fixtures()
+    const chat = resolveChatConfig(db,app.deps.cfg)
+    if (status === 'unknown') db.exec('DELETE FROM document_model_probes')
+    else recordProbe(db,app.deps.cfg,chat,status,0)
+    const settings = (await app.inject({url:path+'/settings',headers})).json().data
+    const sent = await app.inject({method:'POST',url:path,headers,payload:{
+      clientRequestId:randomUUID(),text:'@Echo 看第1页图片和版式',mentionIds:['echo'],
+      files:[{name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',base64:deck.toString('base64')}],
+      echoRequest:{version:2,gatewayRevision:1,intent:'auto',coverage:'question',publicSearch:'off',documentMode:'auto',
+        policyRevision:settings.revision,capabilityRevision:settings.documentCapabilities.revision,
+        inputs:[{source:'upload',index:0}],allowedTransfers:[{index:0,recipient:'main',forms:['text']}]}
+    }})
+    expect(sent.statusCode,sent.body).toBe(200)
+    const reply = await answer(sent.json().data.id)
+    expect(reply.text).toContain(reason)
+    expect(reply.documentReceipts[0]).toMatchObject({requestedPages:[1],textPages:[1],textSent:true,images:[]})
+    expect(reply.documentReceipts[0].gaps.join('')).toContain(reason)
+    expect(inputs).toHaveLength(1)
+    expect(typeof inputs[0].content).toBe('string')
+    expect(caption).not.toHaveBeenCalled()
+  })
+
+it('does not turn embedded images into a claim that page layout has been checked', async()=>{
+  const {deck} = await fixtures()
+  intercept(content=>{
+    const {id,page}=JSON.parse(content[1].text)
+    return Response.json({choices:[{message:{content:JSON.stringify({
+      mode:'general',answer:'已核对整页版式，没有遮挡。',observations:[{id,page,text:'数量 123'}]
+    })}}]})
+  })
+  const reply = await answer(await send([{name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    base64:deck.toString('base64')}], '@Echo 第3页有没有遮挡'))
+  expect(reply.documentReceipts[0].images).toMatchObject([{page:3,form:'embeddedImage',checked:true}])
+  expect(reply.text).not.toContain('没有遮挡')
+  expect(reply.text).toContain('缺少已核对的整页图')
 })

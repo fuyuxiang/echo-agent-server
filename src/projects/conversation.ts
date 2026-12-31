@@ -7,9 +7,10 @@ import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import { callStructuredChat } from '../models/structured-chat.js'
 import { resolveChatConfig } from '../models/chat-config.js'
 import { cleanPages, recoverPages } from './conversation-page-store.js'
-import { analyzeFiles, bindRequest, transferPolicyCurrent, type BoundRequest, type EchoRequest } from './conversation-analysis.js'
+import { analyzeFiles, bindRequest, transferPolicyCurrent, type BoundRequest, type DocumentReceipt, type EchoRequest } from './conversation-analysis.js'
 import { searchPolicy, searchPublic, validateSearch, type PublicResult } from './conversation-search.js'
 import { composeAnswer } from './conversation-answer.js'
+import { needsLocalOnly } from '../documents/core/index.js'
 import { AutomaticProjectMemory } from './automatic-memory.js'
 import { taskChatFilesVisible, taskDocumentGuards } from './assignments.js'
 import { bm25Search } from '../kb/retrieve/recall.js'
@@ -48,7 +49,7 @@ type MessageRow = {
   authorVersion: number | null; text: string; requestHash: string | null; replyTo: string | null
   rootId: string; mentionIds: string; attachments: string; references: string; guards: string; messageGuards: string
   createdAt: number; revision: number; editedAt: number | null; withdrawnAt: number | null
-  attachmentAnalysis: number
+  documentReceipts: string | null; attachmentAnalysis: number
 }
 type MessageVisibility = Pick<MessageRow, 'guards' | 'messageGuards' | 'withdrawnAt'>
 type ReadCursors = { lastReadSequence: number; latestSequence: number }
@@ -80,7 +81,7 @@ type ModelPolicy = { modelId: string | null; revision: number; gatewayRevision: 
 
 const messageFields = `m.sequence,m.id,m.author_id AS authorId,m.author_name AS authorName,m.author_kind AS authorKind,m.author_version AS authorVersion,
  m.text,m.request_hash AS requestHash,m.reply_to AS replyTo,m.root_id AS rootId,m.mention_ids_json AS mentionIds,
- m.attachments_json AS attachments,m.references_json AS "references",m.document_guards_json AS guards,
+ m.document_receipts_json AS documentReceipts,m.attachments_json AS attachments,m.references_json AS "references",m.document_guards_json AS guards,
  m.message_guards_json AS messageGuards,m.created_at AS createdAt,m.revision,m.edited_at AS editedAt,m.withdrawn_at AS withdrawnAt,
  (m.author_kind IN ('echo','expert') AND EXISTS(SELECT 1 FROM project_echo_inputs e WHERE e.message_id=m.reply_to
   AND (e.file_count>0 OR json_extract(e.request_json,'$.reviewExpert') IS NOT NULL))) AS attachmentAnalysis`
@@ -253,6 +254,9 @@ export class ProjectConversation {
       }
       const member = this.members(project.id).find(v => v.id === userId && v.role !== 'viewer')
       if (!member) throw new ProjectChatFault(403, '当前项目角色无法发送消息')
+      if ((input.echoRequest || input.mentionIds.includes(ECHO) || files?.length) && needsLocalOnly(input.text)) {
+        throw new ProjectChatFault(409, '本次要求仅在本机处理，无法在共享群发送，请改用本机助手')
+      }
       const origin = input.replyTo ? this.assertMessage(project, input.replyTo) : undefined
       const experts = this.experts(project.id)
       const mentions = [...new Set(input.mentionIds)]
@@ -568,6 +572,7 @@ export class ProjectConversation {
       createdAt: row.createdAt, revision: row.revision, editedAt: row.editedAt ?? undefined, withdrawn: row.withdrawnAt !== null,
       replyTo: row.replyTo ?? undefined, authorVersion: row.authorVersion ?? undefined,
       legacy: row.authorKind === 'human' && row.requestHash === null,
+      documentReceipts: visible && row.documentReceipts ? JSON.parse(row.documentReceipts) as DocumentReceipt[] : undefined,
       attachmentAnalysis: visible && row.attachmentAnalysis ? true : undefined,
       mentions: visible ? JSON.parse(row.mentionIds) as string[] : [],
       files: visible ? files.get(row.id) : undefined,
@@ -579,15 +584,16 @@ export class ProjectConversation {
   private insert(projectId: string, input: {
     id?: string; authorId: string; authorName: string; authorKind: AuthorKind; authorVersion?: number; documentAnalysis?: boolean
     text: string; request?: { id: string; hash: string | null }; reply?: MessageRow; mentions?: string[]
-    attachments?: Attachment[]; references?: ProjectChatReference[]; guards?: string[]; messageRevisions?: Revision[]
+    documentReceipts?: DocumentReceipt[]; attachments?: Attachment[]; references?: ProjectChatReference[]; guards?: string[]; messageRevisions?: Revision[]
   }): MessageRow {
     const id = input.id ?? randomUUID()
     const row = this.db.prepare(`INSERT INTO project_chat_messages(id,project_id,author_id,author_name,author_kind,author_version,text,
-      request_key,request_hash,reply_to,root_id,mention_ids_json,attachments_json,references_json,document_guards_json,message_guards_json,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, projectId, input.authorId, input.authorName, input.authorKind,
+      request_key,request_hash,reply_to,root_id,mention_ids_json,attachments_json,references_json,document_guards_json,message_guards_json,created_at,document_receipts_json)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, projectId, input.authorId, input.authorName, input.authorKind,
       input.authorVersion ?? null, input.text, input.request?.id ?? null, input.request?.hash ?? null, input.reply?.id ?? null,
       input.reply?.rootId ?? id, JSON.stringify(input.mentions ?? []), JSON.stringify(input.attachments ?? []),
-      JSON.stringify(input.references ?? []), JSON.stringify(input.guards ?? []), JSON.stringify(input.messageRevisions ?? []), Date.now())
+      JSON.stringify(input.references ?? []), JSON.stringify(input.guards ?? []), JSON.stringify(input.messageRevisions ?? []), Date.now(),
+      input.documentReceipts?.length ? JSON.stringify(input.documentReceipts) : null)
     this.db.prepare('INSERT INTO project_chat_fts (rowid,search_text) VALUES (?,?)')
       .run(row.lastInsertRowid, indexableText(input.authorName + ' ' + input.text))
     if (input.authorKind === 'human' && !input.documentAnalysis) this.automaticMemory.enqueue(projectId, id)
@@ -957,7 +963,7 @@ export class ProjectConversation {
       }
       const question = source.text.replace(/^@echo[，,：: ]*/i, '').trim().slice(0, 4000)
       const full = request.coverage === 'full' || /逐页|全文|全部页面/.test(question)
-      const { observations, notices, visuals } = await analyzeFiles(deps, enabled ? request.inputs : [], input => {
+      const { observations, notices, visuals, receipts } = await analyzeFiles(deps, enabled ? request.inputs : [], input => {
         const file = this.db.prepare('SELECT name,mime,data FROM project_chat_files WHERE id=? AND message_id=?')
           .get(input.fileId, input.messageId) as { name: string; mime: string; data: Buffer } | undefined
         if (!file) throw new Error('附件已失效')
@@ -989,7 +995,7 @@ export class ProjectConversation {
         question: question || '请说明本轮提供的附件内容、关键信息与未读部分。',
         full,
         linked: source.attachments !== '[]' || source.references !== '[]' || Boolean(parent?.text.trim() && !request.inputs.length),
-        visuals, documentRevision: request.version === 2 ? request.capabilityRevision : undefined,
+        visuals, receipts, documentRevision: request.version === 2 ? request.capabilityRevision : undefined,
         observations, notices, web, modelId: policy.modelId, signal, check,
         facts: async () => {
           context = await this.context(project, source, this.clearance(project.id), job.triggeringUserId)
@@ -1002,7 +1008,7 @@ export class ProjectConversation {
       this.db.transaction(() => {
         check()
         this.insert(project.id, { authorId: ECHO, authorName: 'Echo', authorKind: 'echo', text: result.text,
-          reply: source, references: result.references.slice(0, REFERENCE_LIMIT), guards: [...guards], messageRevisions: [...revisions] })
+          reply: source, documentReceipts:receipts, references: result.references.slice(0, REFERENCE_LIMIT), guards: [...guards], messageRevisions: [...revisions] })
         this.changeJob(job, 'completed')
       }).immediate()
     } catch (error) {

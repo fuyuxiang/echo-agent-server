@@ -14,6 +14,7 @@ export interface StructuredChatRequest<T> {
   projectModelId?: string | null
   documentRevision?: string
   images?: { label:string; bytes:Buffer; mime:string }[]
+  onAccepted?: () => void
   onFailure?: (reason: 'quota' | 'timeout' | 'size') => void
 }
 
@@ -73,6 +74,8 @@ export async function callStructuredChat<T>(
       await response.body?.cancel()
       return null
     }
+    // HTTP acceptance is distinct from receiving valid, attributable observations.
+    request.onAccepted?.()
     const json = await response.json() as {
       choices?: Array<{ message?: { content?: string | null } }>
     }
