@@ -1,3 +1,4 @@
+import { registerChatLibrary } from '../projects/chat-library.js'
 import {projectSourceType,ProjectError,type Project,type Role,type ProjectServices} from '../projects/services.js'
 import {registerAssignments,assignmentFields,assignmentVisible,postTaskProgress} from '../projects/assignments.js'
 import {registerDeliveries,deliveryFields,publishedDelivery} from '../projects/deliveries.js'
@@ -63,7 +64,7 @@ const DecisionInput = z.object({
 
 export function registerProjectRoutes(app: FastifyInstance): void {
  const { db, cfg, storage } = app.deps
- const workflow = () => ({assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,
+ const workflow = () => ({projectChatFileList:true,assignmentBatches:true,taskDependencies:true,reviewDocuments:true,executionLeases:true,deliveryEvents:true,
   ...(cfg.projectTaskChatFiles && {projectTaskChatFiles:true})})
  const conversation = new ProjectConversation(app)
  app.addHook('onReady',async()=>conversation.start())
@@ -169,6 +170,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
   }})
  }
  const services:ProjectServices={app,db,route,actor,pid,project,conversation,event,snapshot}
+ registerChatLibrary(services)
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)

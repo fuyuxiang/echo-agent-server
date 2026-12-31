@@ -488,7 +488,7 @@ export class ProjectConversation {
       WHERE project_id=? AND id=? AND revision=? AND withdrawn_at IS NULL`).get(projectId, id, revision))
   }
 
-  private messageVisible(project: Project, audience: number, row: MessageVisibility): boolean {
+  messageVisible(project: Project, audience: number, row: MessageVisibility): boolean {
     return row.withdrawnAt === null && this.allowedDocuments(project, audience, row.guards)
       && this.messageRevisionsCurrent(project.id, JSON.parse(row.messageGuards) as Revision[])
   }
