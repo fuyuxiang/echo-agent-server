@@ -11,11 +11,13 @@ it('restricts explicit ranges, does not invent absent permissions or cross-docum
   expect(planReading({ question:'只看第7-3页' }).blocked).toBeTruthy()
 })
 it('prefers authorized and verified transport and never sends unrequested pixels', () => {
-  expect(pickVisual({ need:'page', main:false, vision:false, ocr:false })).toBe('gap')
-  expect(pickVisual({ need:'page', main:false, vision:false, ocr:true })).toBe('gap')
-  expect(pickVisual({ need:'image', main:true, vision:true, ocr:true })).toBe('main')
-  expect(pickVisual({ need:'ocr', main:false, vision:false, ocr:true })).toBe('ocr')
-  expect(pickVisual({ need:'none', main:true, vision:true, ocr:true })).toBe('skip')
+  for (const need of ['page','image','ocr'] as const) {
+    expect(pickVisual({need,main:false})).toBe('gap')
+    expect(pickVisual({need,main:true})).toBe('main')
+    const legacy = {need,main:false,vision:true,ocr:true}
+    expect(pickVisual(legacy)).toBe('gap')
+  }
+  expect(pickVisual({need:'none',main:true})).toBe('skip')
 })
 
 it('respects page ranges even with bare numbers, Chinese ordinals or English page syntax',()=>{
@@ -46,4 +48,12 @@ it('uses position and print questions for layout, and respects explicit text-onl
   expect(planReading({question:'只提取标题',mode:'layout'}).visual).toBe('none')
   expect(planReading({question:'抄录图里的编号'}).visual).toBe('ocr')
   expect(planReading({question:'请勿发送给外部服务'}).allowTransfer).toBe(false)
+})
+
+it('never allows restricted files to leave the host, including indirect upload instructions', () => {
+  for (const question of ['不要将文件上传到云端','不要把附件发给模型','禁止外传','仅限本机处理',
+    '不要联网，只看第 2 页','只在本地阅读','do not send the document','offline only']) {
+    expect(planReading({question}).allowTransfer,question).toBe(false)
+  }
+  expect(planReading({question:'不发图片，只读文字'})).toMatchObject({visual:'none',allowTransfer:true})
 })

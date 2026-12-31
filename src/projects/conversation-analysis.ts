@@ -178,7 +178,7 @@ export async function analyzeFiles(deps: Deps, files: BoundFile[], read: (file: 
     const targetPages = plan?.pages
     const inRange = (page?: number) => !targetPages || !!page && targetPages.includes(page)
     const recipient = (page: number, form: ImageForm) => pickVisual({need:plan.visual,
-      main:inRange(page) && main.forms.includes(form), vision:false, ocr:false})
+      main:inRange(page) && main.forms.includes(form)})
     const initialImages = images
     const maxImages = Math.ceil((12-images)/(files.length-i))
     const capture = async (data: Buffer, mime: string, page: number, form: ImageForm) => {
