@@ -5,7 +5,7 @@ import { it,expect } from 'vitest'
 
 it('does not pass a PPT-only deployment when asked to validate Word and shared parsing', async () => {
   const ready = {status:'ready',code:'ok',checkedAt:1}
-  const info = {ok:true,schemaVersion:39,slideRender:ready,documentParse:ready,
+  const info = {ok:true,schemaVersion:42,documentPolicy:{mainOnly:true,planner:true},slideRender:ready,documentParse:ready,
     wordRender:{...ready,status:'disabled',code:'disabled'},models:{chat:{configured:true},productionReady:true,
     antivirus:{available:true}}}
   const server = createServer((_request,response) => response.end(JSON.stringify(info))).listen(0,'127.0.0.1')
@@ -27,6 +27,15 @@ it('does not pass a PPT-only deployment when asked to validate Word and shared p
     expect(failed.output.checks.wordRender).toBe(false)
     info.wordRender = ready
     expect((await check('--word')).status).toBe(0)
+    info.schemaVersion = 41
+    expect((await check('--word')).status).toBe(1)
+    info.schemaVersion = 42
+    info.documentPolicy.mainOnly = false
+    expect((await check('--word')).output.checks.mainOnly).toBe(false)
+    info.documentPolicy.mainOnly = true
+    info.documentPolicy.planner = false
+    expect((await check('--documents')).status).toBe(1)
+    info.documentPolicy.planner = true
     info.documentParse = {...ready,status:'failed'}
     expect((await check('--word')).status).toBe(1)
     expect((await check('--documents')).status).toBe(1)

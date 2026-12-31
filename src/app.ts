@@ -207,6 +207,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance {
       ok: true,
       version: 1,
       schemaVersion: db.pragma('user_version', { simple: true }),
+      documentPolicy: { mainOnly: true, planner: documents && cfg.documentPlanner },
       slideRender: slideHealth.current(),
       documentParse: parserHealth.current(),
       wordRender: wordHealth.current(),

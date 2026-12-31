@@ -27,7 +27,9 @@ const { models } = health
 const probes = Object.fromEntries(required.map(key => [key,health[key] ?? null]))
 const checks = {
   api: health.ok === true,
-  schema: Number.isInteger(health.schemaVersion) && health.schemaVersion >= 39,
+  schema: Number.isInteger(health.schemaVersion) && health.schemaVersion >= 42,
+  mainOnly: health.documentPolicy?.mainOnly === true,
+  ...(documents && {planner:health.documentPolicy?.planner === true}),
   production: models?.productionReady === true,
   chat: models?.chat?.configured === true,
   ...Object.fromEntries(Object.entries(probes).map(([key,value]) =>
