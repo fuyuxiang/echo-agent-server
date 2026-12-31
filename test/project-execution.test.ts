@@ -180,6 +180,29 @@ describe('coordinated team execution',()=>{
   expect((await request('b','POST',url,next)).statusCode).toBe(409)
  })
 
+ it('withholds local workspace paths from shared reports, including legacy history',async()=>{
+  const {base,product,path,snapshot}=await setup()
+  const sessionId=randomUUID(),runId=randomUUID()
+  const row={taskId:product,sessionId,runId,status:'running'}
+  expect((await request('b','POST',path(product)+'/claim',{sessionId,expectedRevision:1})).statusCode).toBe(200)
+  expect((await request('b','POST',base+'/runs',row)).statusCode).toBe(200)
+  const keep='https://example.org/Users/jane/run?next=/home/x  ./Users/demo.js ../home/a.ts  const ratio = total / n; const example = "C:/";'
+  const summary=[keep,'已生成 [内部初稿.docx](/Users/employee/My Files/secret.docx)，待审核。',
+    '文件位于 /home/employee/private.txt，未送审。', '附件 `C:\\Users\\employee\\Office Files\\secret.pptx`',
+    '截图 file:///private/var/folders/employee/secret.png', '路径 ~/Documents/employee.md',
+    '示例 const result = 4 / 2; (./tmp/report.csv)'].join('\n')
+  const response=await request('b','POST',base+'/runs',{...row,status:'completed',summary})
+  expect(response.statusCode,response.body).toBe(200)
+  const stored=db.prepare('SELECT summary FROM project_runs WHERE id=?').pluck().get(runId)
+  expect(stored).not.toMatch(/employee|secret|内部初稿/)
+  expect(stored).toContain(keep)
+  expect(stored).toContain('示例 const result = 4 / 2; (./tmp/report.csv)')
+  expect(stored).toContain('待审核')
+  db.prepare('UPDATE project_runs SET summary=? WHERE id=?').run(summary,runId)
+  expect((await snapshot('c')).runs[0].summary).toBe(stored)
+  expect((await snapshot('b')).runs[0].summary).toBe(stored)
+ })
+
  it('refuses public uploads of task drafts from a legacy client that lacks private review',async()=>{
   const {base,product,task,snapshot}=await setup()
   const {sourceMessageId}=await task(product,'b')

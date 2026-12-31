@@ -3,7 +3,7 @@ import { registerChatLibrary } from '../projects/chat-library.js'
 import {projectSourceType,ProjectError,type Project,type Role,type ProjectServices} from '../projects/services.js'
 import {registerAssignments,assignmentFields,assignmentVisible,postTaskProgress} from '../projects/assignments.js'
 import {registerDeliveries,deliveryFields,publishedDelivery} from '../projects/deliveries.js'
-import {registerExecution,executionFields,claimSchema,protectChange,reserveExecution,admitExecution} from '../projects/execution.js'
+import {registerExecution,publicExecutionReport,executionFields,claimSchema,protectChange,reserveExecution,admitExecution} from '../projects/execution.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
@@ -137,7 +137,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     FROM project_runs r LEFT JOIN project_task_context c ON c.task_id=r.task_id
     LEFT JOIN project_execution_claims e ON e.task_id=r.task_id AND e.project_id=r.project_id
     WHERE r.project_id=? ORDER BY r.updated_at DESC LIMIT 100`).all(Date.now(),p.id) as ProjectRunRow[]).filter(row=>visible(row.taskId))
-     .map(({expired,...run})=>expired?{...run,executionExpired:true}:run),
+     .map(({expired,summary,...run})=>({...run,summary:publicExecutionReport(summary),...(expired&&{executionExpired:true})})),
    members:db.prepare(`SELECT m.user_id AS userId,u.username,u.display_name AS displayName,m.role,m.joined_at AS joinedAt,u.status
     FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.joined_at,m.user_id`).all(p.id),
    tasks:(db.prepare(`SELECT t.id,t.title,t.description,t.acceptance,t.assignee_id AS assigneeId,u.display_name AS assigneeName,t.status,t.revision,t.updated_at AS updatedAt,t.source_message_id AS sourceMessageId,t.review_note AS reviewNote
@@ -488,7 +488,7 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     if(existing.projectId!==p.id||existing.actorId!==actor(req)||existing.sessionId!==input.sessionId||existing.taskId!==input.taskId)throw new ProjectError(409,'运行记录身份不匹配')
     if(existing.status!=='running'||input.status==='running')return
     if(!assignmentVisible(services,p,input.taskId))throw new ProjectError(404,'任务或来源已不可用')
-    db.prepare('UPDATE project_runs SET status=?,summary=?,updated_at=? WHERE id=?').run(input.status,input.summary,Date.now(),input.runId)
+    db.prepare('UPDATE project_runs SET status=?,summary=?,updated_at=? WHERE id=?').run(input.status,publicExecutionReport(input.summary),Date.now(),input.runId)
     db.prepare('DELETE FROM project_execution_claims WHERE project_id=? AND task_id=? AND run_id=?').run(p.id,input.taskId,input.runId)
     // A late result from a previous owner cannot overwrite a newly claimed or accepted task.
     const result=db.prepare(`UPDATE project_tasks SET status=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=? AND project_id=? AND assignee_id=? AND status='in_progress'

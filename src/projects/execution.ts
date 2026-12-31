@@ -5,6 +5,19 @@ import { assignmentFields, assignmentVisible, assertAssignmentInputs, chatFileIn
 import { publishedDelivery, deliveryFields } from './deliveries.js'
 import { projectAudienceClearance } from './conversation-settings.js'
 
+// Reports are shared with every project member. Mask links (including their
+// labels) and local absolute paths while leaving web URLs and relative code intact.
+const localRoot = String.raw`(?:file:\/\/|[a-z]:[\\/]|\\\\|~\/|\/(?:Users|Volumes|home|mnt|media|workspace|tmp|private\/var|var\/folders)\/)`
+const localLink = new RegExp(String.raw`!?\[[^\]\r\n]{0,512}\]\(\s*<?${localRoot}[^)\r\n]{1,4096}\)`, 'gi')
+const quotedPath = new RegExp('([`\'"])' + localRoot + '[^`\'"\\r\\n]+\\1', 'gi')
+const publicToken = new RegExp(String.raw`(?:https?|ftp):\/\/[^\s<>"'，。]+|(?<![\w./%:-])(${localRoot}[^\s<>"'，。；、）)\]]+)`, 'gi')
+
+export function publicExecutionReport(summary: string) {
+  return summary.replace(localLink, '【本机文件】')
+    .replace(quotedPath, '$1【本机文件】$1')
+    .replace(publicToken, (token,path) => path ? '【本机文件】' : token)
+}
+
 type Task = { status:string; revision:number; assigneeId:string|null }
 type Grant = { id:string; deviceId:string; revision:number; expiresAt:number; actorId:string }
 type Claim = { actorId:string; sessionId:string; revision:number; expiresAt:number; runId:string|null; requestHash:string|null }
