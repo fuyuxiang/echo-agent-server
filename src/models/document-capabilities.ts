@@ -7,7 +7,8 @@ import type { EffectiveChatConfig } from './chat-config.js'
 
 export type ProbeStatus = 'verified' | 'unsupported' | 'temporary'
 type Proof = { status: ProbeStatus; checkedAt: number; mainImages: number; id: string }
-const proofs = new WeakMap<DB, Map<string, Proof>>()
+const day = 86_400_000
+const temporaryDelay = 60_000
 
 // One database per organization. Only the opaque revision leaves this process.
 function identity(db: DB, cfg: Config, chat: EffectiveChatConfig) {
@@ -18,17 +19,21 @@ function identity(db: DB, cfg: Config, chat: EffectiveChatConfig) {
 }
 
 export function recordProbe(db: DB, cfg: Config, chat: EffectiveChatConfig, status: ProbeStatus, mainImages: number) {
-  let cache = proofs.get(db)
-  if (!cache) proofs.set(db, cache = new Map())
-  for (const [key, proof] of cache) if (Date.now() - proof.checkedAt >= 86_400_000) cache.delete(key)
-  cache.set(identity(db, cfg, chat), {status, mainImages, id: randomUUID(), checkedAt: Date.now()})
+  const now = Date.now()
+  db.prepare(`DELETE FROM document_model_probes WHERE checked_at<=? OR (status='temporary' AND checked_at<=?)`)
+    .run(now-day,now-temporaryDelay)
+  db.prepare(`INSERT OR REPLACE INTO document_model_probes(identity,proof_id,status,main_images,checked_at)
+    VALUES (?,?,?,?,?)`).run(identity(db,cfg,chat),randomUUID(),status,status === 'verified' ? mainImages : 0,now)
 }
 
 export function documentCapabilities(db: DB, cfg: Config, chat: EffectiveChatConfig) {
   const key = identity(db, cfg, chat)
-  const proof = proofs.get(db)?.get(key)
-  const usable = cfg.directDocumentVision && chat.configured && proof &&
-    Date.now() - proof.checkedAt < (proof.status === 'temporary' ? 60_000 : 86_400_000) ? proof : undefined
+  const now = Date.now()
+  const usable = cfg.directDocumentVision && chat.configured
+    ? db.prepare(`SELECT proof_id AS id,status,main_images AS mainImages,checked_at AS checkedAt
+        FROM document_model_probes WHERE identity=? AND checked_at<=? AND checked_at>?
+        AND (status<>'temporary' OR checked_at>?)`).get(key,now,now-day,now-temporaryDelay) as Proof | undefined
+    : undefined
   const revision = createHmac('sha256', cfg.masterKey).update(JSON.stringify([
     key, usable?.id, settings(db).revision, cfg.documentPlanner, cfg.directDocumentVision, cfg.wordPageRender,
     cfg.projectEchoAnalysis, cfg.projectEchoDocuments, 'main-only-v1'

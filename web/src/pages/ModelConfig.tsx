@@ -236,7 +236,7 @@ function SectionForm({ cfg, reload, section }: SectionProps & { section: Section
     {fields}
     {section === 'chat' && !!cfg.documentModels?.length && <>
       <h3>主模型图文验证</h3>
-      <p className="echo-help">仅向已保存的接收服务发送合成样本，最多调用三次，可能产生费用。结果保留 24 小时，服务重启后需重新验证。</p>
+      <p className="echo-help">仅向已保存的接收服务发送合成样本，最多调用三次，可能产生费用。图文验证结果保留 24 小时。临时错误可在 1 分钟后复检，模型、接收端或凭据变化后需重新验证。</p>
       {cfg.documentModels.map(item => <div key={item.model}><Space wrap>
         <span>{item.model} · {item.host}</span>
         <Tag color={item.mainImages ? 'success' : 'default'}>{{
