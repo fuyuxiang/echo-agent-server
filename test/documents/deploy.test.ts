@@ -5,9 +5,9 @@ import { it,expect } from 'vitest'
 
 it('does not pass a PPT-only deployment when asked to validate Word and shared parsing', async () => {
   const ready = {status:'ready',code:'ok',checkedAt:1}
-  const info = {ok:true,schemaVersion:36,slideRender:ready,documentParse:ready,
+  const info = {ok:true,schemaVersion:39,slideRender:ready,documentParse:ready,
     wordRender:{...ready,status:'disabled',code:'disabled'},models:{chat:{configured:true},productionReady:true,
-    vlm:{configured:true},antivirus:{available:true}}}
+    antivirus:{available:true}}}
   const server = createServer((_request,response) => response.end(JSON.stringify(info))).listen(0,'127.0.0.1')
   await once(server,'listening')
   try {

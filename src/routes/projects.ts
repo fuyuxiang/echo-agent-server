@@ -14,7 +14,7 @@ import { ProjectModelId } from '../config.js'
 import { resolveChatConfig } from '../models/chat-config.js'
 import { settings as gatewaySettings, usageContext } from '../gateway/usage.js'
 import {
- canUseProjectKnowledgeScope, fallbackOcrHost, presentProjectSettings, projectAudienceClearance, projectConversationVisibility, projectKnowledgeScopes, ProjectSettingsFault,
+ canUseProjectKnowledgeScope, presentProjectSettings, projectAudienceClearance, projectConversationVisibility, projectKnowledgeScopes, ProjectSettingsFault,
  readProjectSettings, updateProjectSettings
 } from '../projects/conversation-settings.js'
 import type { AuthedRequest } from '../auth/jwt.js'
@@ -177,11 +177,9 @@ export function registerProjectRoutes(app: FastifyInstance): void {
  registerAssignments(services)
  registerDeliveries(services)
  registerExecution(services)
- route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow(),projectConversation:true,projectChatFiles:true,projectDocumentStates:true,
+ route('GET','/api/v1/projects/capabilities',()=>({version:6,...workflow(),projectConversation:true,projectChatFiles:true,projectDocumentStates:true,projectEchoMainOnly:true,
   ...(cfg.projectEchoAnalysis && {projectEchoAnalysis:true,projectEchoRevision:gatewaySettings(db).revision,projectEchoDocuments:cfg.projectEchoDocuments,
-   ...(app.deps.cfg.documentPlanner && app.deps.cfg.projectEchoDocuments && {documentPlanVersion:1}),
-   projectEchoOcrFallback:fallbackOcrHost(app.deps),
-   projectEchoVision:app.deps.vlmClient.configured?'vision':app.deps.ocrClient.configured?'ocr':'none'}),
+   ...(app.deps.cfg.documentPlanner && app.deps.cfg.projectEchoDocuments && {documentPlanVersion:1})}),
   automaticProjectMemory:true,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversationSettings:true,projectUnread:true}))
  const cursor = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
  const conversationPath = '/api/v1/projects/:projectId/conversation'

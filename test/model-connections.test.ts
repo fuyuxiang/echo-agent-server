@@ -71,7 +71,7 @@ it('imports a version 26 database with mixed settings once, including mounted se
   expect(data).toMatchObject({ chatModel: 'db-model', chatBaseUrl: 'https://api.openai.com/v1', embedModel: 'db-embed',
     embedUrl: embed.embedUrl, rerankUrl: rerank.rerankUrl, vlmModel: 'vision', transcribeTimeoutMs: 60000,
     hasEmbedKey: true, hasRerankKey: true, hasOcrKey: true, hasVlmKey: true, hasTranscribeKey: true,
-    projectChatModels: ['other-chat'], requiredCapabilities: ['chat', 'ocr'], updatedAt: 123 })
+    projectChatModels: ['other-chat'], requiredCapabilities: ['chat'], updatedAt: 123 })
   expect(resolveChatConfig(db, app.deps.cfg, 'other-chat').key).toBe('secret-chat')
   expect(JSON.stringify(data)).not.toMatch(/secret-|_key_enc/)
   expect(JSON.stringify(modelRow(db))).not.toContain('secret-')
@@ -196,4 +196,35 @@ it('verifies structured text, one and two synthetic images only on explicit opt-
   expect((await verify()).json().data).toMatchObject({status:'unsupported',mainImages:0})
   fetch.mockImplementation(async () => new Response(null, {status:429}))
   expect((await verify()).json().data).toMatchObject({status:'temporary',mainImages:0})
+})
+
+it('does not import forced Echo dependencies from the four legacy Compose keys or legacy flags', async () => {
+  for (const name of ['chat','vlm','ocr','transcribe']) writeFileSync(join(dir,'echo_'+name+'_key'),'')
+  await boot({ECHO_LEGACY_SECRETS_DIR:dir,ECHO_REQUIRE_OCR:'true',ECHO_REQUIRE_VLM:'true'})
+  expect((await get()).requiredCapabilities).toEqual(['chat','transcription'])
+  expect((await put({section:'advanced',requiredCapabilities:['chat','vlm']})).statusCode).toBe(400)
+  expect((await put({section:'advanced',requiredCapabilities:['chat','kb_ocr']})).statusCode).toBe(200)
+  expect(app.deps.cfg).toMatchObject({requireVlm:false,requireOcr:true})
+})
+
+it('migrates old implicit visual requirements once and preserves independent library usage', async () => {
+  const migrations = join(import.meta.dirname, '../src/db/migrations')
+  for (const file of readdirSync(migrations).filter(f=>f.endsWith('.sql')).sort().slice(0,38)) {
+    db.exec(readFileSync(join(migrations,file),'utf8'))
+  }
+  db.pragma('user_version = 38')
+  db.exec(`
+    INSERT INTO model_configs(id,chat_provider,chat_model,embed_model,embed_dim,updated_at,managed,required_capabilities)
+      VALUES('default','openai','chat','embed',1024,123,1,'["chat","ocr","vlm","transcription"]');
+    INSERT INTO scopes VALUES ('s','org',NULL,'测试');
+    INSERT INTO documents(id,scope_id,title,source_type,content_hash,created_at,updated_at)
+      VALUES('d','s','test','pdf','hash',1,1);
+    INSERT INTO model_calls(id,asset_id,source,model,protocol,started_at) VALUES ('c','d','ocr','ocr','ocr',1);
+  `)
+  await boot()
+  expect((await get()).requiredCapabilities).toEqual(['chat','kb_ocr','transcription'])
+  expect(db.prepare('SELECT required_capabilities FROM echo_legacy_readiness').pluck().get()).toBe('["chat","ocr","vlm","transcription"]')
+  expect(app.deps.cfg).toMatchObject({requireOcr:true,requireVlm:false})
+  migrate(db)
+  expect(db.prepare('SELECT count(*) FROM echo_legacy_readiness').pluck().get()).toBe(1)
 })

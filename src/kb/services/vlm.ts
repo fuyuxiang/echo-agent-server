@@ -114,7 +114,7 @@ export function createVlmClient(
     }
   }
   if (!url || cfg?.vlmUseChat) {
-    warn?.('未配置 VLM 远端，图片上传将被拒绝')
+    warn?.('独立知识库未配置图片理解。项目文件仍可保存原图')
     return {
       configured: false,
       model: model ?? null,

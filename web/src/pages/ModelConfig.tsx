@@ -104,25 +104,29 @@ function AdvancedFields({ cfg }: { cfg: Config }) {
   const form = Form.useFormInstance()
   const useChat = Form.useWatch('vlmUseChat', form) ?? cfg.vlmUseChat
   return <>
-    <h3>图片理解 <Tag>{cfg.runtime?.vlm ? cfg.vlmUseChat || !cfg.vlmUrl ? '复用主模型' : '独立接口' : '未配置'}</Tag></h3>
-    <Form.Item name="vlmUseChat" valuePropName="checked"
-      extra="仅用于知识库图片和视频画面。主模型须支持图文对话。未指定独立接口时，MiniMax-M3 会自动复用。">
-      <Checkbox>使用主模型理解图片</Checkbox>
-    </Form.Item>
-    <div className="model-fields">
-      <Form.Item name="vlmUrl" label="图片理解接口地址" extra="独立服务使用 multipart 上传图片，返回 caption 或 text。">
-        <Input disabled={useChat || undefined} placeholder="https://example.com/caption" />
+    <details>
+      <summary>独立知识库图片和扫描件</summary>
+      <p className="echo-help">这些服务只用于独立知识库。项目文件、项目群和 Echo 附件不会发送到这些接口。</p>
+      <h3>图片理解 <Tag>{cfg.runtime?.vlm ? cfg.vlmUseChat || !cfg.vlmUrl ? '复用主模型' : '独立接口' : '未配置'}</Tag></h3>
+      <Form.Item name="vlmUseChat" valuePropName="checked"
+        extra="仅用于知识库图片和视频画面。主模型须支持图文对话。未指定独立接口时，MiniMax-M3 会自动复用。">
+        <Checkbox>使用主模型理解图片</Checkbox>
       </Form.Item>
-      <KeyField name="vlmKey" label="图片理解 API Key" saved={cfg.hasVlmKey} clearName="clearVlmKey" disabled={useChat || undefined} />
-      <Form.Item name="vlmModel" label="图片理解模型"><Input disabled={useChat || undefined} placeholder="独立服务可选" /></Form.Item>
-    </div>
-    <h3>文字识别（OCR） <Tag>{cfg.runtime?.ocr ? cfg.ocrUrl ? '独立接口' : '复用图片理解' : '未配置'}</Tag></h3>
-    <div className="model-fields">
-      <Form.Item name="ocrUrl" label="文字识别接口地址" extra="用于扫描 PDF。留空时复用图片理解服务。">
-        <Input placeholder="https://example.com/extract" />
-      </Form.Item>
-      <KeyField name="ocrKey" label="文字识别 API Key" saved={cfg.hasOcrKey} clearName="clearOcrKey" />
-    </div>
+      <div className="model-fields">
+        <Form.Item name="vlmUrl" label="图片理解接口地址" extra="独立服务使用 multipart 上传图片，返回 caption 或 text。">
+          <Input disabled={useChat || undefined} placeholder="https://example.com/caption" />
+        </Form.Item>
+        <KeyField name="vlmKey" label="图片理解 API Key" saved={cfg.hasVlmKey} clearName="clearVlmKey" disabled={useChat || undefined} />
+        <Form.Item name="vlmModel" label="图片理解模型"><Input disabled={useChat || undefined} placeholder="独立服务可选" /></Form.Item>
+      </div>
+      <h3>文字识别（OCR） <Tag>{cfg.runtime?.ocr ? cfg.ocrUrl ? '独立接口' : '复用图片理解' : '未配置'}</Tag></h3>
+      <div className="model-fields">
+        <Form.Item name="ocrUrl" label="文字识别接口地址" extra="用于扫描 PDF。留空时复用图片理解服务。">
+          <Input placeholder="https://example.com/extract" />
+        </Form.Item>
+        <KeyField name="ocrKey" label="文字识别 API Key" saved={cfg.hasOcrKey} clearName="clearOcrKey" />
+      </div>
+    </details>
     <h3>知识库音视频转写 <Tag>{cfg.runtime?.transcription ? cfg.transcribeUrl ? '独立接口' : '复用主模型网关' : '未配置'}</Tag></h3>
     <div className="model-fields">
       <Form.Item name="transcribeUrl" label="转写接口地址" extra="留空时可自动复用 MiniMax-M3 网关的 speech_to_text 服务。">
@@ -137,8 +141,8 @@ function AdvancedFields({ cfg }: { cfg: Config }) {
     </div>
     <Form.Item name="requiredCapabilities" label="生产就绪检查" extra="勾选的能力缺失时，健康检查会报告未就绪。">
       <Checkbox.Group options={[
-        { label: '主模型', value: 'chat' }, { label: '图片理解', value: 'vlm' },
-        { label: '文字识别', value: 'ocr' }, { label: '音视频转写', value: 'transcription' }
+        { label: '主模型', value: 'chat' }, { label: '独立知识库图片理解', value: 'kb_vlm' },
+        { label: '独立知识库文字识别', value: 'kb_ocr' }, { label: '音视频转写', value: 'transcription' }
       ]} />
     </Form.Item>
   </>
@@ -262,7 +266,7 @@ export default function ModelConfig() {
       <SectionForm key={section} section={section} cfg={cfg} reload={load} />)}
     <Collapse className="model-advanced" items={[{
       key: 'advanced', label: '高级设置', children: <SectionForm section="advanced" cfg={cfg} reload={load} />,
-      extra: <span className="echo-help">图片理解、文字识别与音视频转写</span>
+      extra: <span className="echo-help">独立知识库图片和扫描件、音视频转写与就绪检查</span>
     }]} />
     <GatewaySettings onSaved={load} />
   </div>

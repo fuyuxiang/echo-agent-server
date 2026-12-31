@@ -218,7 +218,8 @@ export function testConfig(over: Partial<Config> = {}): Config {
  * optional directory are normal on fresh installations. */
 export function legacyModelConfig(base: Config, env: NodeJS.ProcessEnv = process.env): Config {
   // The previous Compose file forced these four checks on, overriding .env.
-  // Its initializer created all four model secret files, including empty ones.
+  // Preserve chat/transcription readiness. Independent library services need
+  // explicit opt-in even when all four old secret files still exist.
   const oldCompose = env.ECHO_LEGACY_SECRETS_DIR && ['chat', 'vlm', 'ocr', 'transcribe'].every(
     name => existsSync(env.ECHO_LEGACY_SECRETS_DIR + '/echo_' + name + '_key')
   )
@@ -252,8 +253,8 @@ export function legacyModelConfig(base: Config, env: NodeJS.ProcessEnv = process
     transcribeModel: env.ECHO_TRANSCRIBE_MODEL,
     transcribeTimeoutMs: env.ECHO_TRANSCRIBE_TIMEOUT_MS,
     requireChat: oldCompose ? true : env.ECHO_REQUIRE_CHAT,
-    requireOcr: oldCompose ? true : env.ECHO_REQUIRE_OCR,
-    requireVlm: oldCompose ? true : env.ECHO_REQUIRE_VLM,
+    requireOcr: env.ECHO_KB_REQUIRE_OCR,
+    requireVlm: env.ECHO_KB_REQUIRE_VLM,
     requireTranscription: oldCompose ? true : env.ECHO_REQUIRE_TRANSCRIPTION,
   })
 }

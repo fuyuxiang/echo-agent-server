@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openDb, type DB } from '../src/db/index.js'
 import { cleanPages, pageJournal, recoverPages } from '../src/projects/conversation-page-store.js'
-import { analyzeFiles } from '../src/projects/conversation-analysis.js'
+import { analyzeFiles, type BoundRequest } from '../src/projects/conversation-analysis.js'
 import { presentation } from './fixtures/project-presentation.js'
 import { testConfig } from '../src/config.js'
 import type { Deps } from '../src/types.js'
@@ -13,6 +13,9 @@ let db: DB, dir: string
 const cfg = testConfig()
 const input = { messageId: 'm', revision: 1, fileId: 'f' }
 const job = { jobId: 'j', leaseId: 'one', full: true, question: '逐页' }
+const request: BoundRequest = { version:2,inputs:[input],gatewayRevision:1,policyRevision:1,capabilityRevision:'x',
+  intent:'auto',coverage:'full',publicSearch:'off',joinedAt:1,role:'admin',documentMode:'text',
+  allowedTransfers:[{index:0,recipient:'main',forms:['text']}] }
 const count = () => db.prepare('SELECT count(*) FROM project_echo_pages').pluck().get()
 const journal = (leaseId = job.leaseId) => pageJournal(db, cfg.masterKey, { ...job, leaseId }, input, () => {})
 const file = () => join(tmpdir(), 'echo-page-' + db.prepare('SELECT result_id FROM project_echo_pages WHERE result_id IS NOT NULL').pluck().get())
@@ -84,13 +87,14 @@ it('uses PPT page checkpoints through analyzeFiles and rechecks permissions on a
   const caption = vi.fn(async () => '截图')
   const deps = { db, cfg, vlmClient: { configured: true, caption }, ocrClient: { configured: false } } as unknown as Deps
   const analyze = (check: () => void) => analyzeFiles(deps, [input], () => ({ name: 'deck.pptx', mime: '', data }),
-    new AbortController().signal, check, job)
+    new AbortController().signal, check, {...job,request})
   const first = await analyze(() => {})
-  expect(caption).toHaveBeenCalledTimes(2)
+  expect(first.observations.find(o=>o.page === 8)).toMatchObject({messageId:input.messageId,fileId:input.fileId,text:expect.stringContaining('58.2')})
+  expect(caption).not.toHaveBeenCalled()
   expect(db.prepare("SELECT count(*) FROM project_echo_pages WHERE stage='structure'").pluck().get()).toBe(11)
   expect(db.prepare("SELECT status FROM project_echo_pages WHERE stage='structure' AND page=10").pluck().get()).toBe('blank')
   expect((await analyze(() => {})).observations).toEqual(first.observations)
-  expect(caption).toHaveBeenCalledTimes(2)
+  expect(caption).not.toHaveBeenCalled()
   await expect(analyze(() => { throw new Error('revoked') })).rejects.toThrow('revoked')
 })
 
@@ -132,7 +136,7 @@ it('uses the selected organization model for each full-text batch and reuses onl
     const deps = { db, cfg, vlmClient: { configured: false }, ocrClient: { configured: false } } as unknown as Deps
     const data = Buffer.from('正文'.repeat(20000) + '已至末段')
     const analyze = () => analyzeFiles(deps, [input], () => ({ name:'long.md', mime:'text/markdown',data }),
-      new AbortController().signal, () => {}, { ...job, modelId:'approved' })
+      new AbortController().signal, () => {}, { ...job, request, modelId:'approved' })
     const result = await analyze()
     const calls = ask.mock.calls.length
     expect(calls).toBeGreaterThan(2)

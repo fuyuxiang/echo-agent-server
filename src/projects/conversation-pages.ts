@@ -14,7 +14,6 @@ type Options = VisualOptions & Reading & {
   comparison?: import('../documents/core/readers/table-sums.js').Comparison
   plan?: ReadingPlan
   pageImages?: boolean
-  shadow?: (summary: { prior: number; proposed: number; changed: boolean }) => void
 }
 type Report = { parts: { text: string; page?: number }[]; notices: string[] }
 
@@ -29,10 +28,8 @@ async function slides(data: Buffer, options: Options): Promise<Report> {
   options.pageRead?.record(visible)
   if (wanted && !visible.length) return unread('指定的第 ' + pageList(wanted) + ' 页不在可读范围内，当前可见 ' + structure.pages.length + ' 页。')
   const layout = options.full || /排版|布局|版式|整页|按页|逐页/.test(options.question ?? '')
-  const prior = visible.filter(p => p.visual || ((layout || wanted) && p.status !== 'blank')).map(p => p.page)
-  const proposed = visualPages(options.plan ?? planReading({question: options.question ?? '', pages:wanted}), visible, options.full)
-  if (!options.plan) options.shadow?.({ prior:prior.length, proposed:proposed.length, changed:prior.join() !== proposed.join() })
-  const selected = options.plan ? proposed : prior
+  const selected = options.plan ? visualPages(options.plan, visible, options.full)
+    : visible.filter(p => p.visual || ((layout || wanted) && p.status !== 'blank')).map(p => p.page)
   const failures = new Map<SlideIssue, number[]>()
   const attempted = selected.slice(0, Math.min(12, options.maxImages ?? 12))
   const rendered = structure.skipped || options.pageImages === false || !attempted.length ? new Map<number, string>()

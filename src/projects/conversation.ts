@@ -416,6 +416,16 @@ export class ProjectConversation {
   retry(project: Project, userId: string, sourceId: string): number {
     const source = this.assertMessage(project, sourceId)
     if (source.authorId !== userId) throw new ProjectChatFault(403, '请由发送者重试回复')
+    const raw = this.db.prepare(`SELECT request_json FROM project_echo_inputs WHERE message_id=?
+      AND json_extract(request_json,'$.reviewExpert') IS NULL`).pluck().get(sourceId) as string | undefined
+    if (raw) {
+      const request = JSON.parse(raw) as BoundRequest
+      const policy = readProjectSettings(this.db, project.id)
+      if (request.policyRevision !== policy.revision || request.gatewayRevision !== gatewaySettings(this.db).revision ||
+        !transferPolicyCurrent(this.app.deps, request, policy.modelId)) {
+        throw new ProjectChatFault(409, '原授权已失效，请重新选择附件并确认模型')
+      }
+    }
     return this.db.prepare(`UPDATE project_chat_jobs SET status='queued',lease_id=NULL,lease_until=NULL,updated_at=?
       WHERE project_id=? AND source_message_id=? AND trigger_kind='mention' AND status='failed'`)
       .run(Date.now(), project.id, sourceId).changes
@@ -953,8 +963,7 @@ export class ProjectConversation {
         if (!file) throw new Error('附件已失效')
         return file
       }, AbortSignal.any([signal, AbortSignal.timeout(full ? 210_000 : 120_000)]), check,
-      { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full, request, ocrFallbackHost: request.ocrFallbackHost,
-        shadow: summary => this.app.log.info(summary, 'Project document page selection comparison'),
+      { jobId: job.id, leaseId: job.leaseId, modelId: policy.modelId, question, full, request,
         grantRevision: request.version === 2 ? createHash('sha256').update(JSON.stringify([
           project.id, job.triggeringUserId, source.revision, request
         ])).digest('hex') : undefined })

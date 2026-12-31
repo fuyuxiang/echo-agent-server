@@ -71,25 +71,19 @@ export function canUseProjectKnowledgeScope(db: DB, project: ProjectScope, docum
     .get({ scopeId: project.scopeId, projectId: project.id, documentScopeId })
 }
 
-export function fallbackOcrHost({cfg, vlmClient, ocrClient}: Deps) {
-  const ocr = ocrClient.configured && serviceHost(cfg.ocrUrl)
-  return cfg.projectEchoAnalysis && vlmClient.configured && vlmClient.host && ocr && ocr !== vlmClient.host ? ocr : undefined
-}
-
 export function presentProjectSettings(deps: Deps, project: ProjectScope, canManage: boolean) {
-  const { db, cfg, vlmClient, ocrClient } = deps
+  const { db, cfg } = deps
   const settings = readProjectSettings(db, project.id)
   const chat = resolveChatConfig(db, cfg, settings.modelId)
   return {
     ...settings,
     publicSearch: searchPolicy(cfg),
+    projectEchoMainOnly: true,
     documentCapabilities: cfg.projectEchoAnalysis && cfg.projectEchoDocuments && cfg.documentPlanner && chat.configured
       ? documentCapabilities(db, cfg, chat) : undefined,
     inputServices: {
       chat: chat.configured ? serviceHost(chat.baseUrl) : undefined,
-      analysis: cfg.projectEchoAnalysis, documents: cfg.projectEchoAnalysis && cfg.projectEchoDocuments,
-      vision: cfg.projectEchoAnalysis && vlmClient.configured ? vlmClient.host : undefined,
-      ocr: cfg.projectEchoAnalysis && ocrClient.configured ? serviceHost(cfg.ocrUrl) : undefined
+      analysis: cfg.projectEchoAnalysis, documents: cfg.projectEchoAnalysis && cfg.projectEchoDocuments
     },
     canManage,
     activeModelId: chat.configured ? chat.model : null,

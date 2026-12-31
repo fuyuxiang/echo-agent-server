@@ -31,7 +31,7 @@ export function documentCapabilities(db: DB, cfg: Config, chat: EffectiveChatCon
     Date.now() - proof.checkedAt < (proof.status === 'temporary' ? 60_000 : 86_400_000) ? proof : undefined
   const revision = createHmac('sha256', cfg.masterKey).update(JSON.stringify([
     key, usable?.id, settings(db).revision, cfg.documentPlanner, cfg.directDocumentVision, cfg.wordPageRender,
-    cfg.projectEchoAnalysis, cfg.projectEchoDocuments, cfg.vlmUseChat, cfg.vlmUrl, cfg.vlmModel, cfg.vlmKey, cfg.ocrUrl, cfg.ocrKey
+    cfg.projectEchoAnalysis, cfg.projectEchoDocuments, 'main-only-v1'
   ])).digest('hex')
   return { revision, model: chat.model, host: serviceHost(chat.baseUrl),
     status: usable?.status ?? 'unknown' as const, checkedAt: usable?.checkedAt,

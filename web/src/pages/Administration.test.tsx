@@ -202,6 +202,8 @@ describe('complete administration journeys',()=>{
   fireEvent.click(screen.getByText('保存检索精排').closest('button')!)
   await waitFor(()=>expect(api.putModelConfig).toHaveBeenCalledWith(expect.objectContaining({section:'rerank',rerankEnabled:false,rerankUrl:'https://kb/rerank'})))
   fireEvent.click(screen.getByText('高级设置'))
+  fireEvent.click(screen.getByText('独立知识库图片和扫描件'))
+  expect(screen.getByText(/项目文件、项目群和 Echo 附件不会发送/).closest('details')).toHaveAttribute('open')
   fireEvent.change(screen.getByLabelText('文字识别接口地址'),{target:{value:'https://kb/extract'}})
   fireEvent.click(screen.getByLabelText('使用主模型理解图片'))
   expect(screen.getByLabelText('图片理解接口地址')).toBeDisabled()

@@ -52,8 +52,7 @@ async function send(files = [image('截图.png')],text = '@echo 读图') {
       policyRevision:settings.revision,capabilityRevision:settings.documentCapabilities.revision,
       inputs:files.map((_,index)=>({source:'upload',index})),
       allowedTransfers:files.flatMap((_,index)=>[
-        {index,recipient:'main',forms:['text','pageImage','embeddedImage']},
-        {index,recipient:'vision',forms:['pageImage','embeddedImage']}
+        {index,recipient:'main',forms:['text','pageImage','embeddedImage']}
       ])}
   }})
   expect(sent.statusCode,sent.body).toBe(200)

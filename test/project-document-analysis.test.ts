@@ -154,20 +154,18 @@ it('limits expanded Excel shared strings and identifies the first truncated cell
   expect(notices.join('')).toMatch(/A3.*截断/)
 })
 
-it('keeps message, file and page references when reading a presentation with the group attachment adapter', async () => {
+it('refuses to read any attachment through the group adapter without a V2 grant', async () => {
   const { analyzeFiles } = await import('../src/projects/conversation-analysis.js')
   const caption = vi.fn(async () => '图文说明')
   const deps = { vlmClient: { configured: true, caption }, ocrClient: { configured: false } } as unknown as Parameters<typeof analyzeFiles>[0]
   const source = { messageId: 'message', fileId: 'file', revision: 1 }
   const data = await presentation().generateAsync({ type: 'nodebuffer' })
   const signal = new AbortController().signal
-  const result = await analyzeFiles(deps, [source], () => ({
-    name: 'deck.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', data
-  }), signal, () => {})
-  expect(result.observations.find(o => o.page === 3)).toMatchObject({ messageId: source.messageId, fileId: source.fileId, text: expect.stringContaining('图文说明') })
-  expect(result.observations.find(o => o.page === 8)?.text).toContain('58.2')
-  expect(caption).toHaveBeenCalledTimes(2)
-  expect(caption).toHaveBeenCalledWith(png, 'image/png', expect.any(String), expect.any(Number), signal)
+  const read = vi.fn(() => ({name:'deck.pptx',mime:'',data}))
+  const result = await analyzeFiles(deps, [source], read, signal, () => {})
+  expect(result.notices.join('')).toContain('升级')
+  expect(caption).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
   expect(JSON.stringify(result)).not.toContain('PRIVATE')
 })
 

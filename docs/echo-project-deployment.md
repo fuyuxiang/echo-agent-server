@@ -1,6 +1,6 @@
 # EchoPilot 项目群服务端升级说明
 
-适用于已运行的 `fuyuxiang/echo-agent-server`。本轮增加按问题选择阅读范围、已验证主模型直接看图、Word 隔离分页和独立自检。数据库已经是 **36** 时没有新迁移。先更新组织服务和渲染容器，再更新桌面。旧桌面继续按原协议分享和分析。
+适用于已运行的 `fuyuxiang/echo-agent-server`。本轮增加群文件归类和转存、文档读取状态、主模型直读和旧授权迁移。先更新组织服务和渲染容器，再更新桌面。旧桌面仍能发文字和单独分享文件。V1 附件分析和向其他接收方授权的 V2 请求会被拒绝。
 
 部署人员按第 1 节核对备份与代码，第 2 节确定本批开关，第 3 节按现网方式切换，第 4 节核验和回报。无需重建项目、重新导入知识库、初始化服务或更换密钥。真实模型验证会产生调用和费用，必须由获准的管理员发起。
 
@@ -22,17 +22,18 @@ npm run backup:restore -- /backup/echo.zip /restore/new-empty --verify-only
 git remote get-url origin
 git status --short --branch
 git fetch origin main
-release=b4b9b26589acd7862c522ab4cc460ca39df8f47e
+release=$(git rev-parse origin/main)
 test "$(git branch --show-current)" = main &&
   test -z "$(git status --porcelain)" &&
   git merge-base --is-ancestor HEAD origin/main &&
-  git merge-base --is-ancestor "$release" origin/main &&
-  git diff --exit-code "$release" origin/main -- . ':(exclude)docs/**' &&
+  git cat-file -e "$release:src/db/migrations/039_echo_main_only.sql" &&
   git merge --ff-only origin/main
 git rev-parse HEAD
 ```
 
-`b4b9b26` 是本轮服务代码基线，允许其后的说明文档提交。请确认 HEAD 等于已核验的 origin/main。旧库启动时会自动补齐 034（群分析授权）、035（任务附件）和 036（页面处理与恢复）。此前为 033 的库应升级到 **36**。禁止重复手工执行 SQL。自动迁移前快照仅含数据库，完整备份仍需保留。
+请确认 HEAD 等于本次已核验的发布提交。按 `ls src/db/migrations/*.sql | tail -1` 核对该版本的目标库版本。服务启动时自动迁移，至少包含 037 文档状态、038 群聊转存及 039 旧授权和就绪项，不要手工执行。迁移前的自动快照只含数据库，完整备份仍需保留。
+
+升级前清点未完成的附件分析、失败重试和延迟执行任务。迁移会取消待处理或失败的旧附件分析，保留原消息、文件和历史回复，由发送者升级后重新选择材料。停掉旧工作进程后再开放写入。不要重放旧队列。
 
 ---
 
@@ -49,12 +50,14 @@ ECHO_DOCUMENT_PLANNER=true
 ECHO_DIRECT_DOCUMENT_VISION=true
 ECHO_WORD_PAGE_RENDER=true
 ECHO_SCOPED_FILE_INPUT=false
+ECHO_PROJECT_CHAT_FILE_PROMOTION=true
+ECHO_PROJECT_TASK_REPLY_FILES=true
 ```
 
 | 灰度次序 | 操作 | 验收 |
 | --- | --- | --- |
-| A | 打开两个群分析开关及 `ECHO_DOCUMENT_PLANNER`，暂时关闭后两批能力 | 新端发送 V2。检查正文、指定页和接收方。旧端继续 V1，影子比较使用已有结构，不额外转图或调用模型 |
-| B | 打开 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。管理员按连接验证 | 主模型确实看到了图片里的随机编号才允许直接看图。未验证时按所选接收方使用文字或已授权辅助识图 |
+| A | 打开两个群分析开关及 `ECHO_DOCUMENT_PLANNER`，暂时关闭后两批能力 | 新端发送 V2。检查正文、指定页和接收方。V1 文字继续，附件分析应返回 409 |
+| B | 打开 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。管理员按连接验证 | 主模型确实看到了图片里的随机编号才允许直接看图。未验证时只发送已授权文字，不切换接收方 |
 | C | 重建含 Writer 的渲染容器并打开 `ECHO_WORD_PAGE_RENDER` | 单独检查 Word、PPTX 和正文解析。只有服务端配置了隔离转换套接字才支持 Word 分页 |
 | 文件输入试验 | 保持 `ECHO_SCOPED_FILE_INPUT=false` | 仅提供合成 PDF 的程序化对照试验，未放行真实连接和用户文件。不得向试验入口提交原件 |
 
@@ -63,12 +66,13 @@ ECHO_SCOPED_FILE_INPUT=false
 ### 组织管理后台
 
 1. 在「模型配置」核对可用的主模型、调用额度和接收服务。检查项目群是否允许 Echo 回答。个人客户端选择的模型无法决定项目群的识图能力。
-2. 在「图片理解」配置独立视觉接口，或勾选「使用主模型理解图片」并确认主模型实际支持图文输入。独立接口接收 multipart 图片，返回 `caption` 或 `text`。先用无敏感信息的截图实测。
-3. 仅配置 OCR 时只能辨认文字。若独立 OCR 与视觉服务主机不同，用户可单次授权在视觉结果为空时补识别。超时或服务错误不会自动转发给另一家服务。
+2. 项目 Echo 只使用当前主模型。分开检查「主模型图文验证」与「运行与备份」中的正文解析、PPT 渲染和 Word 分页。已授权且验证通过才发图片。没有图文能力时，可保存、下载和按文件名查找图片。扫描页无文字层时应说明未读，不会自动切换模型。
+3. 清理旧 Compose 中的 `ECHO_REQUIRE_VLM` 和 `ECHO_REQUIRE_OCR`。四份历史密钥文件不再强制这两项就绪，仍保留聊天和转写的既有要求。不要删除其他业务使用的密钥。迁移 039 将旧列表留在 `echo_legacy_readiness` 供核查，保留聊天、转写及已有独立知识库调用记录的必需项。若旧计量已清理，须在「高级设置 → 生产就绪检查」核对独立知识库实际依赖并显式勾选。仅首次导入环境配置时可用 `ECHO_KB_REQUIRE_VLM`、`ECHO_KB_REQUIRE_OCR`。已托管配置以数据库为准。重启后再次验证。
+4. 无独立服务的测试环境执行 `npm test -- test/model-connections.test.ts test/project-conversation.test.ts test/documents/deploy.test.ts`。模拟旧授权、旧 Compose 及渲染自检，无需客户文件或付费模型。新客户端连接旧服务时应保留普通分享，未声明只用主模型时禁止附件分析及可能自动识图的上传。
 
 ### 可选能力
 
-**PPTX 整页识别** 需要视觉模型及隔离渲染环境。Docker 使用下文的 `slide-renderer`。旧构建参数 `ECHO_SLIDE_RENDER=1` 只能安装本机转换工具，容器内仍可能无法启动 bubblewrap。新方式无需这个参数，也无需调整宿主机权限。禁止使用特权模式、额外授权或放宽 seccomp。
+**PPTX 整页识别** 需要已验证能看图的主模型及隔离渲染环境。Docker 使用下文的 `slide-renderer`。旧构建参数 `ECHO_SLIDE_RENDER=1` 只能安装本机转换工具，容器内仍可能无法启动 bubblewrap。新方式无需这个参数，也无需调整宿主机权限。禁止使用特权模式、额外授权或放宽 seccomp。
 
 **公开检索** 默认关闭。仅在组织已批准服务后配置 `ECHO_PROJECT_SEARCH_URL`（HTTPS）及所需的 `ECHO_PROJECT_SEARCH_KEY_FILE`。将密钥文件以只读方式挂入容器，变量填写容器内可读路径。检索只发送用户确认过的公开搜索词。
 
@@ -140,7 +144,7 @@ node --env-file=.env deploy/check-slide-render.mjs
 
 - `--documents` 额外要求 `documentParse` 就绪。`--word` 同时要求 `wordRender` 就绪，最多轮询约 90 秒。Word 测试检查两页文字、分页和位图。后台「运行与备份」允许单独复检。若提示未启用，核对四个依赖开关及运行中的容器环境。
 - `word_mismatch` 表示本次输出与清理后的正文或分页不符。核实 Writer 版本、分页符、字体与文件复杂度。保护机制会拒绝该次页图。限定页码时禁止降级成全文。批注、修订、隐藏样式、页眉页脚或其他复杂结构可能阻止整页转换，需逐个查看回执。
-- 脚本沿用旧部署对视觉服务配置的要求。若只启用文字或只走主模型直传，`visionConfigured=false` 仍会使脚本失败。请如实报告该项，分别检查正文、渲染和主模型验证结果。禁止将“已配置”当作模型实测成功。
+- 脚本只检查服务配置、数据库及解析和渲染条件，不要求独立图片或 OCR 服务，也不证明模型能够看图。
 - 获准后在「模型配置 → 主模型图文验证」核对保存的模型和接收主机，点击对应验证按钮。每条连接最多调用三次合成样本，成功证据保留 24 小时。检查实际项目使用的连接。后台默认连接状态不能证明其他连接也已验证。未知、失败或已过期时禁止直传，不应尝试任意其他模型。
 
 ### PPTX 升级必查
@@ -148,7 +152,7 @@ node --env-file=.env deploy/check-slide-render.mjs
 第 3 节最后的 `deploy/check-slide-render.mjs` 读取本机正在运行的 API。首次查询可能是 `checking`，脚本会轮询约 45 秒。退出码 0 表示所有 `checks` 均为 true。退出码非 0 时先处理失败项，保留脱敏结果。还要通过原对外地址检查 `/api/v1/health`，确保代理指向同一版本。多个副本要逐个核对。
 
 - 必须看到 `slideRender.status=ready`、`code=ok` 和本次启动后的 `checkedAt`（毫秒）。自检用内置 PPTX 验证转换、页数、转图和像素内容，不读取群文件、不调用模型。容器健康和 `ok=true` 仅代表服务存活。
-- `models.vlm.configured=true` 只确认配置存在。真实视觉识别需另用获准的测试项目验证。没有发送授权时停在服务自检，并注明「真实模型待验」。
+- 真实视觉识别需另用获准的测试项目验证。没有发送授权时停在服务自检，并注明「真实模型待验」。
 - 转图结果通常缓存 10 分钟，繁忙时 15 秒后可重检。修正后可在管理后台「系统管理 → 运行与备份 → PPT 整页渲染」点击「立即自检」，或由管理员调用 `POST /api/v1/admin/slide-render/check`，再执行脚本。不要把登录凭证写入报告。
 
 | 现象或错误码 | 排查方式 |
@@ -171,19 +175,20 @@ Compose 排查可在原 Bash 会话查看以下结果。只在本机检查日志
 
 ### 恢复流量前的检查
 
-- `GET /api/v1/health` 应返回 `ok=true`、`schemaVersion=36`、`models.productionReady=true`、`models.readinessReasons=[]`、`models.chat.configured=true`。使用视觉时检查 `models.vlm.configured`，只用 OCR 检查 `models.ocr.configured`。Compose 还需 `models.antivirus.available=true`。看不到旧用户、项目或原文件时立即停写并核对卷。
-- 用包含本轮改造的桌面构建登录组织，刷新项目能力。本轮团队读取界面至少包含桌面提交 `3e18c5db4`，以本次完整发布的桌面版本为准，仅凭 2.1.4 版本号无法判断。查看已认证的 `GET /api/v1/projects/capabilities` 响应中的 `data`。
+- `GET /api/v1/health` 应返回 `ok=true`、`schemaVersion` 与本次迁移编号一致、`models.productionReady=true`、`models.readinessReasons=[]`、`models.chat.configured=true`。Compose 还需 `models.antivirus.available=true`。看不到旧用户、项目或原文件时立即停写并核对卷。
+- 用包含本轮改造的桌面构建登录组织，刷新项目能力。请按能力协商结果判断，查看已认证的 `GET /api/v1/projects/capabilities` 响应中的 `data`。
 
 | 字段 | 启用全套功能时的预期 |
 | --- | --- |
 | `projectEchoAnalysis`、`projectEchoDocuments` | 均为 true，`projectEchoRevision` 为正整数 |
 | `documentPlanVersion` | 开启新阅读后为 1。项目群设置的 `documentCapabilities` 包含主模型、主机、能力修订和图数上限。授权消息版本为 2 |
-| `projectEchoVision` | 辅助路径。vision 可描述，ocr 仅识字，none 未配置。主模型直传另看 `documentCapabilities.mainImages` |
+| `projectEchoMainOnly` | 项目能力和设置均为 true。图文直读还需 `documentCapabilities.status=verified` 且 `mainImages>0` |
+| `projectDocumentStates`、`projectChatFileList`、`projectChatFilePromotion` | 开放存储状态、群文件列表和手动转存时分别为 true |
 | `projectTaskChatFiles` | 仅启用独立任务交办时应为 true。仅有 `projectChatFiles` 代表可以分享文件 |
 
 ### 在测试项目验收
 
-优先执行第 1、2 项。另用两页 Word 分别询问正文与第 2 页排版，确认指定页的仅文字请求可以定位正文且无转图和识图调用，页码指定后不出现其他页专属内容。使用已获授权的模拟材料，勾选附件和「逐项分析」，提问「@Echo 请按页说明标题、图形位置、图片中的数字和编号」。核对非空可见页均进入整页识别，图形位置与原件相符。普通提问会优先渲染含图或图表的页。首次部署全套功能时再检查其余项目。
+优先执行第 1、2 项。另用两页 Word 分别询问正文与第 2 页排版，确认指定页的仅文字请求可以定位正文且无转图和识图调用，页码指定后不出现其他页专属内容。使用已获授权的模拟材料，选中要分析的附件，提问「@Echo 请按页说明标题、图形位置、图片中的数字和编号」。核对非空可见页均进入整页识别，图形位置与原件相符。普通提问会优先渲染含图或图表的页。首次部署全套功能时再检查其余项目。
 
 1. 普通分享截图不触发分析。另发一张有唯一编号和图形的测试截图，提及 @Echo，明确勾选图片并询问编号和形状。核对答案与接收服务。模型配置变化返回 409 时刷新后重新确认。
 2. 发送含标题、图片、隐藏页和备注的 PPTX，选中并按页提问。核对文字、图片、可见页码和缺失提示。隐藏页及备注不应出现。每条消息新上传合计最多 5 MiB，每轮最多选 10 项，合计最多识别 12 张图片或渲染页。更多页面可指定范围补读。
@@ -191,9 +196,9 @@ Compose 排查可在原 Bash 会话查看以下结果。只在本机检查日志
 
 ### 回退及交接
 
-**能力回退** 先关出现问题的 `ECHO_WORD_PAGE_RENDER` 或 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。必要时再关 `ECHO_DOCUMENT_PLANNER`。客户端刷新并重新确认，旧授权无法表示新限制时停止该次分析。已共享的附件保留原可见范围。若合成文件试验发生远端删除未确认，保留调用记录，停止后续试验并核实远端清理，不能清空账本后重试。
+**能力回退** 可设置 `ECHO_PROJECT_CHAT_FILE_PROMOTION=false` 或 `ECHO_PROJECT_TASK_REPLY_FILES=false` 暂停新增转存或回复交办。对文档处理可先关出现问题的 `ECHO_WORD_PAGE_RENDER` 或 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。必要时再关 `ECHO_DOCUMENT_PLANNER`。客户端刷新并重新确认，旧授权无法表示新限制时停止该次分析。已共享的附件保留原可见范围。若合成文件试验发生远端删除未确认，保留调用记录，停止后续试验并核实远端清理，不能清空账本后重试。
 
-**仅回退本轮补丁**时，若原库和现库均为 36 且期间没有其他迁移，保持原项目名、数据卷和密钥。构建失败且尚未切换时保留原服务。需要撤销切换时，用第 3 节记录的旧镜像标签恢复原服务镜像和原 Compose 参数，恢复升级前的配置，按原方式仅重建 API 并核对健康状态、原项目及附件。确认不再使用新增渲染容器后才停止它。原生部署切回原发布目录和服务配置。不要关闭原已启用的项目功能。
+**仅回退本轮补丁**时，若新旧程序支持同一库版本且已验证回退后也只向主模型发送材料，保持原项目名、数据卷和密钥。构建失败且尚未切换时保留原服务。需要撤销切换时，用第 3 节记录的旧镜像标签恢复原服务镜像和原 Compose 参数，恢复升级前的配置，按原方式仅重建 API 并核对健康状态、原项目及附件。确认不再使用新增渲染容器后才停止它。原生部署切回原发布目录和服务配置。不要关闭原已启用的项目功能。
 
 若仅需临时停用独立渲染，可恢复原 Compose 参数去掉本次叠加文件，确认没有残留的 `ECHO_SLIDE_RENDER_SOCKET`，再重建主服务。缺少可用本机渲染环境时仍能解析结构和允许的内嵌图。
 

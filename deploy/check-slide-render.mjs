@@ -27,10 +27,9 @@ const { models } = health
 const probes = Object.fromEntries(required.map(key => [key,health[key] ?? null]))
 const checks = {
   api: health.ok === true,
-  schema: health.schemaVersion === 36,
+  schema: Number.isInteger(health.schemaVersion) && health.schemaVersion >= 39,
   production: models?.productionReady === true,
   chat: models?.chat?.configured === true,
-  visionConfigured: models?.vlm?.configured === true,
   ...Object.fromEntries(Object.entries(probes).map(([key,value]) =>
     [key,value?.status === 'ready' && value.code === 'ok' && value.checkedAt > 0]))
 }

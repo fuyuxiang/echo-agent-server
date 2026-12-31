@@ -32,7 +32,7 @@ export function createOcrClient(cfg?: Config, warn?: (m: string) => void, vlm?: 
     }
   }
   if (!url) {
-    warn?.('未配置 OCR 远端，扫描 PDF 将明确摄取失败')
+    warn?.('独立知识库未配置 OCR，无法识别扫描页。项目 Echo 可使用已验证的主模型')
     return {
       configured: false,
       extractFromImage: async () => { throw new Error('OCR 服务未配置') }

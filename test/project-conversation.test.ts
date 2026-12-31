@@ -14,7 +14,9 @@ import { drain } from '../src/kb/ingest/worker.js'
 import { callStructuredChat } from '../src/models/structured-chat.js'
 import { lexicalOverlapScore } from '../src/models/reranker.js'
 import { presentation } from './fixtures/project-presentation.js'
-import { QuotaError } from '../src/gateway/usage.js'
+import { documentCapabilities, recordProbe } from '../src/models/document-capabilities.js'
+import { resolveChatConfig } from '../src/models/chat-config.js'
+import { createCanvas } from '@napi-rs/canvas'
 
 vi.mock('../src/models/structured-chat.js', () => ({ callStructuredChat: vi.fn() }))
 
@@ -591,11 +593,18 @@ describe('shared project conversation through authenticated routes', () => {
 })
 
 describe('opt-in Echo answers', () => {
-  const image = {name: '截图.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='}
+  const image = {name: '截图.png', mime: 'image/png', base64: createCanvas(20,20).toBuffer('image/png').toString('base64')}
   const uploadInput = {source: 'upload', index: 0}
+  const legacy = (inputs: unknown[]) => ({ version:1, gatewayRevision:1, intent:'auto', inputs, coverage:'question', publicSearch:'off' })
   const draft = (inputs: unknown[] = [uploadInput]) => ({
     clientRequestId: randomUUID(), text: '@Echo 这几个模型哪个适合写代码？', mentionIds: ['echo'],
-    echoRequest: {version: 1, gatewayRevision: 1, intent: 'auto', inputs, coverage: 'question', publicSearch: 'off'}
+    echoRequest: inputs.length ? {...legacy(inputs),version:2, policyRevision:1,documentMode:'auto',
+      capabilityRevision:documentCapabilities(db,app.deps.cfg,resolveChatConfig(db,app.deps.cfg)).revision,
+      allowedTransfers:inputs.map((_,index)=>({index,recipient:'main',forms:['text','pageImage','embeddedImage']}))}
+      : legacy([])
+  })
+  const visualAnswer = (answer:string, text = '仅本轮可见') => ({
+    mode:'general', answer, observations:[{id:'img-1',page:1,text}]
   })
   async function answer(path: string, replyTo: string) {
     return vi.waitFor(async () => {
@@ -605,11 +614,15 @@ describe('opt-in Echo answers', () => {
       return result
     }, { timeout: 5000 })
   }
-  beforeEach(() => { app.deps.cfg.projectEchoAnalysis = true })
+  beforeEach(() => {
+    Object.assign(app.deps.cfg, {projectEchoAnalysis:true, documentPlanner:true, directDocumentVision:true})
+    recordProbe(db,app.deps.cfg,resolveChatConfig(db,app.deps.cfg),'verified',4)
+  })
 
   it('accepts only separately authorized V2 inputs against the live policy and retains strict V1', async () => {
     const path = conversation((await project()).id)
     const capabilities = async () => (await request('owner','GET','/api/v1/projects/capabilities')).json().data
+    app.deps.cfg.documentPlanner = false
     expect((await capabilities()).documentPlanVersion).toBeUndefined()
     app.deps.cfg.documentPlanner = true
     expect((await capabilities()).documentPlanVersion).toBe(1)
@@ -746,7 +759,7 @@ describe('opt-in Echo answers', () => {
     app.deps.vlmClient = {configured:true,model:'test',caption:vi.fn(async ()=>'SCREENSHOT')}
     vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'已读截图'})
     const result = await request('owner','POST',path,{...draft(),files:[image,doc]})
-    expect((await answer(path,result.json().data.id)).text).toContain('已读截图')
+    expect(result.statusCode).toBe(409)
     expect(JSON.stringify(vi.mocked(callStructuredChat).mock.calls.map(call=>call[2].user))).not.toContain('DISABLED_CONTENT')
   })
 
@@ -764,9 +777,9 @@ describe('opt-in Echo answers', () => {
     const p = await project('123'), path = conversation(p.id)
     const caption = vi.fn(async () => '候选名称 VISION_123_ONLY')
     app.deps.vlmClient = {configured:true, model:'test', caption}
-    vi.mocked(callStructuredChat).mockResolvedValue({mode:'general', answer:'建议使用同一个仓库做对照测试。'})
+    vi.mocked(callStructuredChat).mockResolvedValue(visualAnswer('建议使用同一个仓库做对照测试。'))
     const caps = (await request('owner','GET','/api/v1/projects/capabilities')).json().data
-    expect(caps).toMatchObject({projectEchoAnalysis:true, projectEchoVision:'vision', projectEchoDocuments:true})
+    expect(caps).toMatchObject({projectEchoAnalysis:true, projectEchoMainOnly:true, projectEchoDocuments:true})
     const shared = {clientRequestId:randomUUID(), text:'仅分享',files:[image]}
     expect((await request('owner','POST',path,shared)).statusCode).toBe(200)
     const body = {...draft(), files:[image, {name:'未勾选.txt',mime:'text/plain',base64:Buffer.from('DO_NOT_INCLUDE').toString('base64')}]}
@@ -779,10 +792,10 @@ describe('opt-in Echo answers', () => {
     expect(result.text).toContain('建议使用同一个仓库')
     expect(result.references).toContainEqual(expect.objectContaining({kind:'message',id,title:expect.stringContaining('截图.png')}))
     const inputs = vi.mocked(callStructuredChat).mock.calls.map(call=>call[2].user).join('\n')
-    expect(inputs).toContain('VISION_123_ONLY')
+    expect(inputs).not.toContain('VISION_123_ONLY')
     expect(inputs).not.toMatch(/DO_NOT_INCLUDE|未勾选|iVBORw0K/)
-    expect(caption).toHaveBeenCalledTimes(1)
-    expect(caption).toHaveBeenCalledWith(Buffer.from(image.base64,'base64'),'image/png',expect.any(String), expect.any(Number), expect.any(AbortSignal))
+    expect(caption).not.toHaveBeenCalled()
+    expect(vi.mocked(callStructuredChat).mock.calls[0][2].images).toHaveLength(1)
     expect((await request('owner','GET','/api/v1/projects/'+p.id)).json().data.assets).toEqual([])
     await request('owner','DELETE',path+'/'+id+'?expectedRevision=1')
     expect((await answer(path,id)).text).not.toContain('建议使用同一个仓库')
@@ -805,7 +818,7 @@ describe('opt-in Echo answers', () => {
     const result = await request('owner','POST',path,{...draft([quoted]),replyTo:own.id})
     expect(result.statusCode).toBe(200)
     const reply = await answer(path,result.json().data.id)
-    expect(reply.text).toContain('未配置')
+    expect(reply.text).toContain('未取得有效的图文回执')
     expect(reply.text).not.toContain('项目依据')
   })
 
@@ -834,52 +847,49 @@ describe('opt-in Echo answers', () => {
     expect(calls.join(' ')).not.toContain('OTHER_PROJECT_SECRET')
   })
 
-  it('discloses only service hosts and uses a separate OCR only on approved empty readings', async () => {
+  it('rejects legacy attachments and all secondary recipients even when configured, without disclosing hosts', async () => {
     const path = conversation((await project()).id)
-    const caption = vi.fn(async () => '【无可识别文字】')
-    const extractFromImage = vi.fn(async () => 'RECOVERED_MODEL_123')
-    app.deps.cfg.ocrUrl = 'https://unused:key@ocr.example/private?token=SECRET'
+    const caption = vi.fn(), extractFromImage = vi.fn()
+    app.deps.cfg.ocrUrl = 'https://ocr.example/private'
     app.deps.vlmClient = {configured:true,host:'vision.example',model:'v',caption}
     app.deps.ocrClient = {configured:true,extractFromImage}
     const settings = (await request('owner','GET',path+'/settings')).json().data
-    expect(settings.inputServices).toMatchObject({vision:'vision.example',ocr:'ocr.example',documents:true})
-    expect(JSON.stringify(settings)).not.toMatch(/SECRET|unused|private/)
-    const caps = async () => (await request('owner','GET','/api/v1/projects/capabilities')).json().data
-    expect((await caps()).projectEchoOcrFallback).toBe('ocr.example')
-    const run = async (host?: string) => {
-      const msg = draft()
-      const sent = await request('owner','POST',path,{...msg,files:[image],echoRequest:{...msg.echoRequest,ocrFallbackHost:host}})
-      expect(sent.statusCode).toBe(200)
-      return (await answer(path,sent.json().data.id)).text
+    expect(settings.projectEchoMainOnly).toBe(true)
+    expect(JSON.stringify(settings)).not.toMatch(/vision.example|ocr.example/)
+    const send = (echoRequest: object) => request('owner','POST',path,{...draft(),files:[image],echoRequest})
+    for (const echoRequest of [legacy([uploadInput]),{...legacy([]),ocrFallbackHost:'ocr.example'},
+      {...draft().echoRequest,ocrFallbackHost:'ocr.example'},
+      ...['ocr','vision'].map(recipient=>({...draft().echoRequest, allowedTransfers:[
+        {index:0,recipient:'main',forms:['text']},{index:0,recipient,forms:['embeddedImage']}]}))]) {
+      expect((await send(echoRequest)).statusCode).toBe(409)
     }
-    expect(await run()).toContain('未识别到内容')
-    caption.mockRejectedValueOnce(new DOMException('slow','TimeoutError'))
-    expect(await run('ocr.example')).toContain('处理超时')
+    expect((await request('owner','GET',path)).json().data.messages).toEqual([])
+    expect(caption).not.toHaveBeenCalled()
     expect(extractFromImage).not.toHaveBeenCalled()
-    expect(await run('ocr.example')).toMatch(/仅识别文字[\s\S]*RECOVERED_MODEL_123|RECOVERED_MODEL_123[\s\S]*仅识别文字/)
-    expect(extractFromImage).toHaveBeenCalledTimes(1)
-    app.deps.cfg.ocrUrl = 'https://vision.example/ocr'
-    expect((await caps()).projectEchoOcrFallback).toBeUndefined()
-    expect(await run('ocr.example')).toContain('未识别到内容')
-    expect(extractFromImage).toHaveBeenCalledTimes(1)
+    expect(callStructuredChat).not.toHaveBeenCalled()
   })
 
-  it('never analyzes old clients or disabled requests and can use text-only OCR explicitly', async () => {
+  it('cancels old queued attachments and refuses to retry stale grants while keeping shared files', async () => {
     const path = conversation((await project()).id)
-    const extractFromImage = vi.fn(async ()=>'OCR_MODEL_A')
+    const caption = vi.fn(), extractFromImage = vi.fn()
+    app.deps.vlmClient = {configured:true,host:'vision.example',model:'v',caption}
     app.deps.ocrClient = {configured:true,extractFromImage}
-    app.deps.cfg.projectEchoAnalysis=false
-    expect((await request('owner','POST',path,{...draft(),files:[image]})).statusCode).toBe(409)
-    app.deps.cfg.projectEchoAnalysis=true
-    const old = await request('owner','POST',path,{clientRequestId:randomUUID(),text:'@Echo 看一下',mentionIds:['echo'],files:[image]})
-    await answer(path,old.json().data.id)
+    for (const version of [1,2]) {
+      const sent = await request('owner','POST',path,{...draft(),files:[image]})
+      expect(sent.statusCode,sent.body).toBe(200)
+      const {id} = sent.json().data
+      const bound = JSON.parse(db.prepare('SELECT request_json FROM project_echo_inputs WHERE message_id=?').pluck().get(id) as string)
+      if (version === 1) bound.version = 1
+      else bound.allowedTransfers.push({index:0,recipient:'vision',forms:['embeddedImage']})
+      db.prepare('UPDATE project_echo_inputs SET request_json=? WHERE message_id=?').run(JSON.stringify(bound),id)
+      await vi.waitFor(()=>expect(db.prepare('SELECT status FROM project_chat_jobs WHERE source_message_id=?').pluck().get(id)).toBe('cancelled'),{timeout:3000})
+      db.prepare("UPDATE project_chat_jobs SET status='failed' WHERE source_message_id=?").run(id)
+      expect((await request('owner','POST',path+'/'+id+'/retry',{})).statusCode).toBe(409)
+      expect(db.prepare('SELECT count(*) FROM project_chat_files WHERE message_id=?').pluck().get(id)).toBe(1)
+    }
+    expect(caption).not.toHaveBeenCalled()
     expect(extractFromImage).not.toHaveBeenCalled()
-    const sent = await request('owner','POST',path,{...draft(),text:'',files:[image]})
-    expect(sent.statusCode).toBe(200)
-    const result = await answer(path,sent.json().data.id)
-    expect(result.text).toContain('仅识别文字')
-    expect(result.text).toContain('OCR_MODEL_A')
-    expect(extractFromImage).toHaveBeenCalledTimes(1)
+    expect(callStructuredChat).not.toHaveBeenCalled()
   })
 
   it('loads visible slide text, images and tables in order without indexing the deck', async () => {
@@ -887,7 +897,8 @@ describe('opt-in Echo answers', () => {
     const caption = vi.fn(async () => 'SLIDE_ONLY')
     app.deps.vlmClient = {configured:true,model:'test',caption}
     vi.mocked(callStructuredChat).mockImplementation(async (_db,_cfg,req)=>
-      req.system.startsWith('你是当前项目的 Echo') ? {mode:'general',answer:'第 5 页销量为 32 万。'} : null)
+      req.system.startsWith('你是当前项目的 Echo') ? {mode:'general',answer:'第 5 页销量为 32 万。',
+        observations:req.images?.map(({label})=>({...JSON.parse(label),text:'主模型已读嵌图'}))} : null)
     const payload = draft()
     payload.echoRequest.coverage = 'full'
     const file = {name:'汇报.pptx',mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
@@ -898,9 +909,9 @@ describe('opt-in Echo answers', () => {
     expect(result.text).toMatch(/32 万[\s\S]*未核对整页版式/)
     expect(result.references).toMatchObject([{id:sent.json().data.id,title:expect.stringContaining('汇报.pptx')}])
     const sentToModel = vi.mocked(callStructuredChat).mock.calls.find(c=>c[2].system.startsWith('你是当前项目的 Echo'))![2].user
-    expect(sentToModel).toMatch(/首页 & 概览.*SLIDE_ONLY.*32 万/)
+    expect(sentToModel).toMatch(/首页 & 概览.*32 万/)
     expect(sentToModel).not.toContain('PRIVATE_')
-    expect(caption).toHaveBeenCalledTimes(2)
+    expect(caption).not.toHaveBeenCalled()
     expect((await request('owner','GET','/api/v1/projects/'+p.id)).json().data.assets).toEqual([])
   })
 
@@ -910,20 +921,21 @@ describe('opt-in Echo answers', () => {
     const picture = {...image, name:label}
     const file = (extra:string) => ({...picture,base64:Buffer.concat([Buffer.from(image.base64,'base64'),Buffer.from(extra)]).toString('base64')})
     const old = (await request('owner','POST',path,{clientRequestId:randomUUID(),text:'',files:[file('REPLY')]})).json().data
-    const caption = vi.fn(async (bytes:Buffer)=>bytes.subarray(-5).toString())
-    app.deps.vlmClient = {configured:true,model:'test',caption}
+    vi.mocked(callStructuredChat).mockResolvedValueOnce({mode:'general',answer:'FIRST 和 REPLY',
+      observations:[{id:'img-1',page:1,text:'FIRST'},{id:'img-2',page:1,text:'REPLY'}]})
     const sent = await request('owner','POST',path,{...draft([uploadInput,
       {source:'reply',messageId:old.id,revision:old.revision,fileId:old.files[0].id}]),replyTo:old.id,files:[file('FIRST'),file('NEVER')]})
     expect(sent.statusCode).toBe(200)
     const result = await answer(path,sent.json().data.id)
     expect(result.references.map((ref:any)=>ref.id)).toEqual([sent.json().data.id,old.id])
     expect(result.text).toMatch(/FIRST[\s\S]*REPLY/)
-    expect(caption.mock.calls.map(([bytes])=>bytes.subarray(-5).toString())).toEqual(['FIRST','REPLY'])
-    caption.mockRejectedValueOnce(new QuotaError('sensitive'))
-      .mockRejectedValueOnce(new DOMException('sensitive','TimeoutError')).mockResolvedValueOnce(' ')
-    const failed = await request('owner','POST',path,{...draft([0,1,2].map(index=>({source:'upload',index}))),files:[image,image,image]})
+    const submitted = vi.mocked(callStructuredChat).mock.calls[0][2].images!
+    expect(submitted.map(({label})=>JSON.parse(label).title)).toEqual(['附件 1 · 同名.png','附件 2 · 同名.png'])
+    expect(submitted.some(({bytes})=>bytes.includes(Buffer.from('NEVER')))).toBe(false)
+    const bad = {...image,base64:Buffer.from(image.base64,'base64').subarray(0,16).toString('base64')}
+    const failed = await request('owner','POST',path,{...draft([0,1,2].map(index=>({source:'upload',index}))),files:[bad,bad,bad]})
     const failure = await answer(path,failed.json().data.id)
-    expect(failure.text).toMatch(/附件 1.*限额[\s\S]*附件 2.*超时[\s\S]*附件 3.*未识别到内容/)
+    expect(failure.text).toMatch(/附件 1.*格式超限[\s\S]*附件 2.*格式超限[\s\S]*附件 3.*格式超限/)
     expect(failure.text).not.toMatch(/sensitive|项目依据/)
     expect(vi.mocked(callStructuredChat).mock.calls.filter(c=>c[2].system.startsWith('你是当前项目的 Echo'))).toHaveLength(1)
   })
@@ -936,7 +948,7 @@ describe('opt-in Echo answers', () => {
     }
     await request('owner','POST',path,{clientRequestId:randomUUID(),text:'PRIVATE_HISTORY'})
     app.deps.vlmClient = {configured:true,model:'test',caption:vi.fn(async ()=>'RAW_DETAIL')}
-    vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'VISIBLE_ANALYSIS'})
+    vi.mocked(callStructuredChat).mockResolvedValue(visualAnswer('VISIBLE_ANALYSIS'))
     const sent = await request('owner','POST',path,{...draft(),files:[image]})
     const parent = await answer(path,sent.json().data.id)
     expect((await request('owner','GET',path)).json().data.expertAnalysisReview).toBe(true)
@@ -965,7 +977,7 @@ describe('opt-in Echo answers', () => {
     const path = conversation((await project()).id)
     const expert = randomUUID()
     expect((await request('owner','PUT',path+'/experts/'+expert,{name:'评审',mode:'mention'})).statusCode).toBe(200)
-    app.deps.vlmClient = {configured:true,model:'test',caption:vi.fn(async ()=>'ONE_TURN_ONLY')}
+    vi.mocked(callStructuredChat).mockResolvedValue(visualAnswer('ONE_TURN_ONLY'))
     const sent = await request('owner','POST',path,{...draft(),files:[image]})
     const reply = await answer(path,sent.json().data.id)
     expect(reply.text).toContain('ONE_TURN_ONLY')
@@ -996,21 +1008,20 @@ describe('opt-in Echo answers', () => {
     const sent = await request('owner','POST',path,{...draft([]),text:'@Echo 交付窗口预定'})
     expect((await answer(path,sent.json().data.id)).text).toContain('交付窗口预定周五下午')
     const other = await request('owner','POST',path,{...draft(),files:[image]})
-    expect((await answer(path,other.json().data.id)).text).toContain('未配置')
+    expect(other.statusCode).toBe(409)
     expect(app.deps.vlmClient.caption).not.toHaveBeenCalled()
   })
 
   it('stops using a previous grant even if the user was re-invited before inference finished', async () => {
     const p = await project(), path = conversation(p.id)
     await invite(p.id, 'colleague')
-    const caption = vi.fn(async () => {
+    vi.mocked(callStructuredChat).mockImplementationOnce(async () => {
       db.prepare('UPDATE project_members SET joined_at=joined_at+100 WHERE project_id=? AND user_id=?').run(p.id,users.colleague)
-      return 'PAST_INVITATION'
+      return visualAnswer('PAST_INVITATION')
     })
-    app.deps.vlmClient = {configured:true,model:'test',caption}
     const sent = await request('colleague','POST',path,{...draft(),files:[image]})
     expect(sent.statusCode).toBe(200)
-    await vi.waitFor(()=>expect(caption).toHaveBeenCalledTimes(1),{timeout:3000})
+    await vi.waitFor(()=>expect(callStructuredChat).toHaveBeenCalledTimes(1),{timeout:3000})
     expect(vi.mocked(callStructuredChat).mock.calls.map(c=>c[2].user).join('')).not.toContain('PAST_INVITATION')
     expect((await request('owner','GET',path)).json().data.messages).toHaveLength(1)
   })
@@ -1061,15 +1072,13 @@ describe('opt-in Echo answers', () => {
     const path = conversation(p.id)
     await invite(p.id,'colleague')
     let release!: (s:string)=>void
-    const caption = vi.fn((_data: Buffer,_mime: string,_prompt?: string,_limit?: number,_signal?: AbortSignal) =>
-      new Promise<string>(r=>{release=r}))
-    app.deps.vlmClient={configured:true,model:'test',caption}
+    vi.mocked(callStructuredChat).mockImplementationOnce(()=>new Promise(r=>{release=s=>r(visualAnswer(s))}))
     const sent = await request('colleague','POST',path,{...draft(),files:[image]})
     expect(sent.statusCode).toBe(200)
-    await vi.waitFor(()=>expect(caption).toHaveBeenCalledTimes(1),{timeout:3000})
+    await vi.waitFor(()=>expect(callStructuredChat).toHaveBeenCalledTimes(1),{timeout:3000})
     try {
       await request('owner','DELETE','/api/v1/projects/'+p.id+'/members/'+users.colleague)
-      await vi.waitFor(()=>expect(caption.mock.calls[0][4]?.aborted).toBe(true),{timeout:3000})
+      await vi.waitFor(()=>expect(vi.mocked(callStructuredChat).mock.calls[0][2].signal?.aborted).toBe(true),{timeout:3000})
     } finally { release('REVOKED_INPUT') }
     await vi.waitFor(async()=>expect((await request('owner','GET',path)).json().data.pendingReplies).toBe(0))
     expect(vi.mocked(callStructuredChat).mock.calls.map(c=>c[2].user).join('')).not.toContain('REVOKED_INPUT')
@@ -1080,12 +1089,11 @@ describe('opt-in Echo answers', () => {
     const p = await project(), path = conversation(p.id)
     await invite(p.id,'colleague')
     let release!: (s:string)=>void
-    const caption = vi.fn(()=>new Promise<string>(r=>{release=r}))
-    app.deps.vlmClient={configured:true,model:'test',caption}
+    vi.mocked(callStructuredChat).mockImplementationOnce(()=>new Promise(r=>{release=s=>r(visualAnswer(s))}))
     const source = (await request('owner','POST',path,{clientRequestId:randomUUID(),text:'',files:[image]})).json().data
     const echo = await request('owner','POST',path,{...draft([{source:'reply',messageId:source.id,revision:1,fileId:source.files[0].id}]),replyTo:source.id})
     expect(echo.statusCode).toBe(200)
-    await vi.waitFor(()=>expect(caption).toHaveBeenCalledTimes(1),{timeout:3000})
+    await vi.waitFor(()=>expect(callStructuredChat).toHaveBeenCalledTimes(1),{timeout:3000})
     try {
       vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'文字正常'})
       const other = conversation((await project('同时提问')).id)

@@ -35,7 +35,7 @@ const advanced = {
   ocrUrl: endpoint.optional(), ocrKey: secret, clearOcrKey: clear,
   transcribeUrl: endpoint.optional(), transcribeKey: secret, clearTranscribeKey: clear,
   transcribeModel: name.optional(), transcribeTimeoutMs: z.number().int().min(5000).max(1800000).optional(),
-  requiredCapabilities: z.array(z.enum(['chat', 'vlm', 'ocr', 'transcription'])).optional()
+  requiredCapabilities: z.array(z.enum(['chat', 'kb_vlm', 'kb_ocr', 'transcription'])).optional()
 }
 
 const fields = { ...chat, ...embed, ...rerank, ...advanced }

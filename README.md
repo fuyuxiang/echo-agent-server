@@ -22,13 +22,13 @@ Echo Agent 企业组织记忆服务端。仓库包含 Fastify API、SQLite 数�
 
 | 环境变量 | 作用 | 依赖 |
 |---|---|---|
-| `ECHO_PROJECT_ANALYSIS=true` | 按问题区分项目事实与建议，接受逐项选中的图片、搜索授权和专家复核 | 可用的组织模型，识图另需视觉或 OCR 服务 |
+| `ECHO_PROJECT_ANALYSIS=true` | 按问题区分项目事实与建议，接受逐项选中的图片、搜索授权和专家复核 | 项目当前主模型，发送图片前需通过图文验证 |
 | `ECHO_PROJECT_ANALYSIS_DOCUMENTS=true` | 本轮分析所选文档，允许指定页码和逐项处理 | 需同时启用分析，整页渲染依赖下方环境 |
 | `ECHO_PROJECT_TASK_CHAT_FILES=true` | 本人将自己的群文件单独交给本人负责的团队 Echo 任务 | 独立于分析。客户端需支持任务输入清单和设备授权 |
 
-三项均默认关闭，修改后重启服务。在已登录的 `GET /api/v1/projects/capabilities` 响应核对 `projectEchoAnalysis`、`projectEchoRevision`、`projectEchoDocuments` 和 `projectEchoVision`。项目对话需要可用的组织聊天模型。识图走组织的视觉服务或已开启图片理解的主模型，只有 OCR 时仅提取可辨文字。客户端展示的个人模型选择不能决定群内识图能力。
+以上三项均默认关闭，修改后重启服务。在已登录的 `GET /api/v1/projects/capabilities` 响应核对 `projectEchoAnalysis`、`projectEchoRevision`、`projectEchoDocuments`、`projectEchoMainOnly=true`。附件分析还需 `ECHO_DOCUMENT_PLANNER=true` 和 V2 逐文件授权，接收者只允许 `main`。老客户端仍可发文字或单独分享，旧版附件分析需升级并重新确认。
 
-群设置的 `inputServices` 只展示接收服务主机和开关，不能据此判断识别质量。实际配置了不同主机的视觉和独立 OCR 服务时，能力响应才提供 `projectEchoOcrFallback`。仅当本次请求明确带相同的 `ocrFallbackHost` 且视觉返回空结果，才允许补充 OCR。服务失败、超时、超额或权限变化不会触发补发。识别与补充调用分别计量。
+看图还需启用 `ECHO_DIRECT_DOCUMENT_VISION=true`。管理员获准后在主模型图文验证中使用合成样本。项目群设置中的 `documentCapabilities` 返回实际接收主机、验证结果和每次可收图片数量。未验证或仅支持文字时仍能分析可提取的文字，未读取的图片和版式应单独说明。项目资料入库不会自动把图片交给模型。详见[部署和验收](docs/echo-project-deployment.md)。
 
 组织可选配置 `ECHO_PROJECT_SEARCH_URL`（HTTPS）与 `ECHO_PROJECT_SEARCH_KEY_FILE`。搜索端接收 POST JSON `{"query":"用户单独核对的公开词"}`，如有密钥则通过 Bearer 传递。应答为 `{"results":[{"title":"标题","url":"https://example.org","snippet":"网页摘要"}]}`。限时 8 秒、256 KiB，最多保留 5 条 HTTPS 来源，禁止重定向。未配置时关闭。群设置和会话快照只显示服务主机及配置版本。发送人需要核对可公开的词，搜索服务不接收原问题、项目材料或附件。服务地址变化后需重新选择。
 
@@ -83,7 +83,7 @@ node --env-file=.env --import tsx src/server.ts
 | 主模型 | 填写上游 Base URL、模型名称与密钥。项目可选模型共用该连接，只有默认模型按网关单价估算费用。主模型测试只验证文字对话。 |
 | 语义检索 | 填写完整的嵌入接口地址（如 `https://example.com/v1/embeddings`）、模型名及可选密钥。向量固定为 1024 维。切换模型或从模拟向量切换到真实服务后，须在文档库重建索引。 |
 | 检索精排 | 填写完整的精排接口地址（如 `https://example.com/v1/rerank`）、模型名及可选密钥。可关闭并保留连接设置。 |
-| 高级设置 | 配置知识库图片理解、OCR、音视频转写、转写超时与生产就绪要求。可显式选择支持图文的主模型。独立图片服务用 multipart 字段 `image`，OCR 用 `file`。独立转写支持 `/audio/transcriptions` 和 `/speech_to_text`。 |
+| 高级设置 | 配置独立知识库图片理解、OCR、音视频转写、转写超时与生产就绪要求。可显式选择支持图文的主模型。独立图片服务用 multipart 字段 `image`，OCR 用 `file`。独立转写支持 `/audio/transcriptions` 和 `/speech_to_text`。 |
 | 客户端接入 | 网关中可启用图像生成、语音合成与客户端音频转写，分别指定模型名称，共用主模型的地址和密钥。 |
 
 **旧部署升级** 请使用原数据库和原 `ECHO_MASTER_KEY`，第一次启动时保留旧环境变量与密钥文件。系统自动导入旧的模型地址、模型名、项目模型列表、密钥和就绪要求，优先保留原数据库生效值。迁移完成后，重启不会再读取模型环境变量或密钥文件，清空配置也不会恢复旧值。确认配置和实际连接均正常后可移除旧模型变量和旧模型密钥文件。请勿移除系统主密钥。还原旧版历史时保留当时尚未纳入历史的独立服务地址和密钥。

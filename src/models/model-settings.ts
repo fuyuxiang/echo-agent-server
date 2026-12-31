@@ -94,7 +94,7 @@ export function initializeModelConfig(db: DB, legacy: () => Config): void {
       transcribe_url: cfg.transcribeUrl || null, transcribe_key_enc: seal(cfg.transcribeKey),
       transcribe_model: cfg.transcribeModel, transcribe_timeout_ms: cfg.transcribeTimeoutMs,
       required_capabilities: JSON.stringify([
-        cfg.requireChat && 'chat', cfg.requireOcr && 'ocr', cfg.requireVlm && 'vlm',
+        cfg.requireChat && 'chat', cfg.requireOcr && 'kb_ocr', cfg.requireVlm && 'kb_vlm',
         cfg.requireTranscription && 'transcription'
       ].filter(Boolean)),
       chat_revision: revision, embed_revision: revision, rerank_revision: revision,
@@ -134,8 +134,8 @@ export function loadConfigFromDb(db: DB, base: Config): Config {
     ocrUrl: row.ocr_url ?? undefined, ocrKey: unseal(row.ocr_key_enc),
     transcribeUrl: row.transcribe_url ?? undefined, transcribeKey: unseal(row.transcribe_key_enc),
     transcribeModel: row.transcribe_model, transcribeTimeoutMs: row.transcribe_timeout_ms,
-    requireChat: required.includes('chat'), requireOcr: required.includes('ocr'),
-    requireVlm: required.includes('vlm'), requireTranscription: required.includes('transcription')
+    requireChat: required.includes('chat'), requireOcr: required.includes('kb_ocr'),
+    requireVlm: required.includes('kb_vlm'), requireTranscription: required.includes('transcription')
   }
 }
 
@@ -154,6 +154,9 @@ const connectionFields: Record<CheckTarget, (keyof ModelRow)[]> = {
 export function publishSettings(db: DB, next: ModelRow, actor: string): void {
   const current = modelRow(db)
   snapshotSettings(db, actor)
+  // Restoring a pre-migration snapshot must not revive implicit Echo requirements.
+  const required: string[] = JSON.parse(next.required_capabilities)
+  next.required_capabilities = JSON.stringify(required.filter(name => name !== 'vlm' && name !== 'ocr'))
   const now = Date.now()
   const revision = settings(db).revision + 1
   for (const target of ['chat', 'embed', 'rerank'] as const) {

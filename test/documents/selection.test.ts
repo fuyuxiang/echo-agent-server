@@ -27,13 +27,13 @@ it('selects Word pagination only on page questions and preserves scope on failur
   expect(body.parts[0].text).toContain('正文')
 })
 
-it('compares metadata for legacy authorization without extra image calls', async () => {
+it('runs the reading plan without an implicit secondary or shadow request', async () => {
   const { deck } = await sample
   const shadow = vi.fn()
   const describe = vi.fn(async () => '图片')
-  await run('x.pptx', deck, '仅读取标题', { documentMode:undefined, shadow, describe })
-  expect(shadow).toHaveBeenCalledWith({ prior:3, proposed:0, changed:true })
-  expect(describe).toHaveBeenCalledTimes(2)
+  await run('x.pptx', deck, '仅读取标题', {shadow, describe})
+  expect(shadow).not.toHaveBeenCalled()
+  expect(describe).not.toHaveBeenCalled()
 })
 
 it('captures only a requested image once, without turning it into an OCR or a fake text receipt', async () => {
