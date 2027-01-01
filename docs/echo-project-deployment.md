@@ -1,6 +1,6 @@
 # EchoPilot 项目群服务端升级说明
 
-适用于已运行的 `fuyuxiang/echo-agent-server`。本轮增加群文件归类和转存、文档读取状态、主模型直读和旧授权迁移。先更新组织服务和渲染容器，再更新桌面。旧桌面仍能发文字和单独分享文件。V1 附件分析和向其他接收方授权的 V2 请求会被拒绝。
+适用于从旧版升级到数据库版本 42 的 `fuyuxiang/echo-agent-server`。本版支持群文件列表与转存、文档读取状态、仅主模型直读、逐文件阅读回执、摘要附件交办和执行接手恢复。先更新组织服务与启用的渲染容器，再更新桌面端。旧桌面仍能发文字和单独分享文件。V1 附件分析和向其他接收方授权的 V2 请求返回 409。
 
 部署人员按第 1 节核对备份与代码，第 2 节确定本批开关，第 3 节按现网方式切换，第 4 节核验和回报。无需重建项目、重新导入知识库、初始化服务或更换密钥。真实模型验证会产生调用和费用，必须由获准的管理员发起。
 
@@ -27,13 +27,13 @@ test "$(git branch --show-current)" = main &&
   test -z "$(git status --porcelain)" &&
   git merge-base --is-ancestor HEAD origin/main &&
   git cat-file -e "$release:src/db/migrations/042_document_receipts.sql" &&
-  git merge --ff-only origin/main
+  git merge --ff-only "$release"
 git rev-parse HEAD
 ```
 
 请确认 HEAD 等于本次已核验的发布提交。按 `ls src/db/migrations/*.sql | tail -1` 核对该版本的目标库版本。服务启动时自动迁移，本次目标库版本为 **42**。037 增加读取状态和图文验证记录，038 建立群聊转存来源，039 处理旧授权和就绪项，040 固定任务来源版本，041 记录接手请求，042 记录阅读详情。不要手工执行 SQL。迁移前的自动快照只含数据库，完整备份仍需保留。
 
-升级前清点未完成的附件分析、失败重试和延迟执行任务。迁移会取消待处理或失败的旧附件分析，保留原消息、文件和历史回复，由发送者升级后重新选择材料。停掉旧工作进程后再开放写入。不要重放旧队列。
+升级前清点未完成的附件分析、失败重试和延迟执行任务。迁移 039 会取消排队中、运行中或失败的旧附件分析，以及同状态下带旧 OCR 回退授权的请求。原消息、文件和历史回复保留，由发送者升级后重新选择材料。停掉旧工作进程后再开放写入。
 
 ---
 
@@ -58,7 +58,7 @@ ECHO_PROJECT_TASK_REPLY_FILES=true
 | 灰度次序 | 操作 | 验收 |
 | --- | --- | --- |
 | A | 打开两个群分析开关及 `ECHO_DOCUMENT_PLANNER`，暂时关闭后两批能力 | 新端发送 V2。检查正文、指定页和接收方。V1 文字继续，附件分析应返回 409 |
-| B | 打开 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。管理员按连接验证 | 主模型通过随机色块位置与颜色验证后才允许直接看图。未验证时只发送已授权文字，不切换接收方 |
+| B | 打开 `ECHO_DIRECT_DOCUMENT_VISION`，重建 API。管理员按连接验证 | 主模型通过合成样本验证且本轮授予所需图片类型后方可接收图片。未验证时可选择仅文字授权 |
 | C | 重建含 Writer 的渲染容器并打开 `ECHO_WORD_PAGE_RENDER` | 单独检查 Word、PPTX 和正文解析。只有服务端配置了隔离转换套接字才支持 Word 分页 |
 | 文件输入试验 | 保持 `ECHO_SCOPED_FILE_INPUT=false` | 仅提供合成 PDF 的程序化对照试验，未放行真实连接和用户文件。不得向试验入口提交原件 |
 
@@ -66,10 +66,10 @@ ECHO_PROJECT_TASK_REPLY_FILES=true
 
 ### 组织管理后台
 
-1. 在「模型配置」核对可用的主模型、调用额度和接收服务。检查项目群是否允许 Echo 回答。个人客户端选择的模型无法决定项目群的识图能力。
+1. 在「模型服务 → 连接与配置」核对可用的主模型和接收服务，在「用量配额」核对调用额度。检查项目群是否允许 Echo 回答。项目群的配置决定该群使用的主模型。
 2. 项目 Echo 只使用当前主模型。分开检查「主模型图文验证」与「运行与备份」中的正文解析、PPT 渲染和 Word 分页。已授权且验证通过才发图片。没有图文能力时，可保存、下载和按文件名查找图片。扫描页无文字层时应说明未读，不会自动切换模型。
 3. 清理旧 Compose 中的 `ECHO_REQUIRE_VLM` 和 `ECHO_REQUIRE_OCR`。四份历史密钥文件不再强制这两项就绪，仍保留聊天和转写的既有要求。不要删除其他业务使用的密钥。迁移 039 将旧列表留在 `echo_legacy_readiness` 供核查，保留聊天、转写及已有独立知识库调用记录的必需项。若旧计量已清理，须在「高级设置 → 生产就绪检查」核对独立知识库实际依赖并显式勾选。仅首次导入环境配置时可用 `ECHO_KB_REQUIRE_VLM`、`ECHO_KB_REQUIRE_OCR`。已托管配置以数据库为准。重启后再次验证。
-4. 无独立服务的测试环境执行 `npm test -- test/model-connections.test.ts test/project-conversation.test.ts test/documents/deploy.test.ts`。模拟旧授权、旧 Compose 及渲染自检，无需客户文件或付费模型。新客户端连接旧服务时应保留普通分享，未声明只用主模型时禁止附件分析及可能自动识图的上传。
+4. 在源码目录执行 `npm test -- test/model-connections.test.ts test/project-*.test.ts test/documents/`。用例覆盖旧授权迁移、项目读写与交付、阅读计划和部署脚本，使用临时数据与模型替身。新客户端连接旧服务时应保留普通分享，未声明只用主模型时禁止附件分析及可能自动识图的上传。
 
 ### 可选能力
 
@@ -83,7 +83,7 @@ ECHO_PROJECT_TASK_REPLY_FILES=true
 
 ### 方式 A　原有 Docker Compose 部署
 
-在原部署目录的同一个 Bash 会话执行。沿用原 Compose 项目名、叠加文件、端口和数据卷。如原先用了 `-p`，把相同参数加进数组。默认 Caddy 不加叠加文件，主机 Nginx 或内网直连按原部署仅取消对应一行的注释。
+在原部署目录的同一个 Bash 会话执行。下面的完整命令用于启用隔离渲染的部署。仅升级 API 时，从 `dc` 保留现网 Compose 参数，跳过 `slide-renderer` 的构建、启动和整页渲染验收。沿用原 Compose 项目名、端口和数据卷。如原先用了 `-p`，把相同参数加进数组。主机 Nginx 或内网直连按原部署仅取消对应一行的注释。
 
 ```bash
 dc=(docker compose --env-file .env.production -f docker-compose.yml)
@@ -137,7 +137,7 @@ node --env-file=.env deploy/check-slide-render.mjs
 
 ### 逐项检查
 
-第 3 节保留原有 PPTX 兼容自检。新部署还要运行下列命令。仅启用 A 或 B 批时将 `--word` 换为 `--documents`。原生服务使用 `node --env-file=.env deploy/check-slide-render.mjs --documents`。命令会读取本机健康状态，不读取用户附件，不访问模型。
+启用整页渲染的服务使用下列命令。仅验收 PPTX 与正文解析时将 `--word` 换为 `--documents`。原生服务使用 `node --env-file=.env deploy/check-slide-render.mjs --documents`。脚本始终要求 PPTX 渲染通过。仅开放正文、未部署渲染的服务可直接在 `/api/v1/health` 核对 `documentPolicy` 和 `documentParse`。命令只读取本机健康状态。
 
 ```bash
 "${dc[@]}" exec -T echo-server node --input-type=module - --docker --word < deploy/check-slide-render.mjs
@@ -146,7 +146,7 @@ node --env-file=.env deploy/check-slide-render.mjs
 - `checks.schema` 要求数据库版本至少为 42，`checks.mainOnly` 检查运行中服务声明的接收方策略。`--documents` 额外要求阅读计划启用和 `documentParse` 就绪。`--word` 同时要求 `wordRender` 就绪，最多轮询约 90 秒。Word 测试检查两页文字、分页和位图。后台「运行与备份」允许单独复检。若提示未启用，核对四个依赖开关及运行中的容器环境。
 - `word_mismatch` 表示本次输出与清理后的正文或分页不符。核实 Writer 版本、分页符、字体与文件复杂度。保护机制会拒绝该次页图。限定页码时禁止降级成全文。批注、修订、隐藏样式、页眉页脚或其他复杂结构可能阻止整页转换，需逐个查看回执。
 - 脚本只检查服务配置、数据库及解析和渲染条件，不要求独立图片或 OCR 服务，也不证明模型能够看图。
-- 获准后在「模型配置 → 主模型图文验证」核对保存的模型和接收主机，点击对应验证按钮。每条连接最多调用三次合成样本，成功证据保留 24 小时。检查实际项目使用的连接。后台默认连接状态不能证明其他连接也已验证。未知、失败或已过期时禁止直传，不应尝试任意其他模型。
+- 获准后在「模型服务 → 连接与配置 → 主模型图文验证」核对项目所用模型和接收主机，点击对应验证按钮。每次验证最多调用三次合成样本，成功证据保留 24 小时。未知、失败或已过期时只可重新授权文字范围。
 
 ### PPTX 升级必查
 
@@ -176,7 +176,7 @@ Compose 排查可在原 Bash 会话查看以下结果。只在本机检查日志
 
 ### 恢复流量前的检查
 
-- `GET /api/v1/health` 应返回 `ok=true`、`schemaVersion` 与本次迁移编号一致、`documentPolicy.mainOnly=true`、`documentPolicy.planner=true`、`models.productionReady=true`、`models.readinessReasons=[]`、`models.chat.configured=true`。Compose 还需 `models.antivirus.available=true`。看不到旧用户、项目或原文件时立即停写并核对卷。
+- `GET /api/v1/health` 应返回 `ok=true`、`schemaVersion=42`、`documentPolicy.mainOnly=true`、`models.productionReady=true`、`models.readinessReasons=[]`、`models.chat.configured=true`。开启阅读计划时同时核对 `documentPolicy.planner=true` 和 `documentParse.status=ready`。Compose 还需 `models.antivirus.available=true`。看不到旧用户、项目或原文件时立即停写并核对卷。
 - 用包含本轮改造的桌面构建登录组织，刷新项目能力。请按能力协商结果判断，查看已认证的 `GET /api/v1/projects/capabilities` 响应中的 `data`。
 
 | 字段 | 启用全套功能时的预期 |
@@ -184,9 +184,9 @@ Compose 排查可在原 Bash 会话查看以下结果。只在本机检查日志
 | `projectEchoAnalysis`、`projectEchoDocuments` | 均为 true，`projectEchoRevision` 为正整数 |
 | `documentPlanVersion` | 开启新阅读后为 1。项目群设置的 `documentCapabilities` 包含主模型、主机、能力修订和图数上限。授权消息版本为 2 |
 | `projectEchoMainOnly` | 项目能力和设置均为 true。图文直读还需 `documentCapabilities.status=verified` 且 `mainImages>0` |
-| `projectDocumentStates`、`projectChatFileList`、`projectChatFilePromotion` | 开放存储状态、群文件列表和手动转存时分别为 true |
-| `projectTaskChatFiles`、`projectTaskReplyFiles` | 第一个启用任务附件，两个都为 true 时可从 Echo 直接回复重新选择原消息文件。仅有 `projectChatFiles` 时只能分享 |
-| `assignmentBatches`、`executionLeases`、`reviewDocuments` | 启用任务拆分、设备接手及私密送审时分别核对，对缺少的能力暂停对应操作 |
+| `projectDocumentStates`、`projectChatFileList`、`projectChatFilePromotion` | 前两项始终为 true。第三项反映群文件转存开关 |
+| `projectTaskChatFiles`、`projectTaskReplyFiles` | 任务附件关闭时省略两项。两项均为 true 时，可从 Echo 的直接回复重新选择原消息文件 |
+| `assignmentBatches`、`executionLeases`、`reviewDocuments` | 此版本均为 true，对应任务拆分、设备接手和私密送审 |
 
 ### 在测试项目验收
 

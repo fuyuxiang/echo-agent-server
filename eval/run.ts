@@ -237,8 +237,8 @@ function percentile(sorted: number[], p: number): number {
   return sorted[idx]
 }
 
-/** 仅对有 expected_doc_ids 的题型计算 Recall/Precision;no_answer 走另一指标。 */
-function recallPrecisionDenominator(row: DatasetRow): boolean {
+/** 保留无期望文档的权限题，no_answer 单独评分。 */
+function recallPrecisionDenominator(row: Pick<DatasetRow, 'kind'>): boolean {
   return row.kind !== 'no_answer'
 }
 
@@ -385,16 +385,14 @@ async function run(): Promise<number> {
 
   // 聚合
   const safe = (n: number, d: number): number => (d === 0 ? 0 : n / d)
-  const recallDenom = results.filter((r) => recallPrecisionDenominator(rows.find((x) => x.id === r.id)!)).length
+  const retrievalResults = results.filter(recallPrecisionDenominator)
   const recallAvg = safe(
-    results
-      .filter((result) => recallPrecisionDenominator(rows.find((row) => row.id === result.id)!))
-      .reduce((sum, result) => sum + result.recall, 0),
-    recallDenom
+    retrievalResults.reduce((sum, result) => sum + result.recall, 0),
+    retrievalResults.length
   )
   const precisionAvg = safe(
-    results.reduce((s, r) => s + r.precision, 0),
-    recallDenom
+    retrievalResults.reduce((sum, result) => sum + result.precision, 0),
+    retrievalResults.length
   )
   const faithfulnessAvg = ((): number | null => {
     const xs = results.map((r) => r.faithfulness).filter((x): x is 0 | 1 => x !== null)

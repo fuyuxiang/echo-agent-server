@@ -1,15 +1,9 @@
 /**
  * Fixture 灌库。
  *
- * 直接走 HTTP 不可行:摄取 worker 的 embedder/reranker 默认是占位实现,
- * 文档会停在 pending 永远不 ready。因此本脚本通过 admin RPC:
- *   1. 创建/获取财务部、董事会两个团队 scope;
- *   2. 把 fixture 文本直接插入 documents/chunks/embedding_meta/chunks_fts;
- *   3. 让文档保持 ready 状态,绕过摄取流水线。
- *
- * 这样 eval 跑的是真实 SQL 检索链路(权限内联、BM25、向量召回、精排),
- * 只是 embedding 是 hash-dev、rerank 是 lexical-dev —— 但 Recall/Precision/
- * 权限/leak/no-answer 这些核心指标都能被验证。
+ * 为 HTTP 检索评估直接写入已就绪的样本文档与索引，避免评分受异步摄取进度影响。
+ * 从已初始化的组织数据库取得组织 scope，创建财务部、董事会团队 scope，
+ * 再写入样本文本、全文索引和固定的合成向量。评估通过服务端检索接口读取这些数据。
  */
 
 import { randomUUID } from 'node:crypto'

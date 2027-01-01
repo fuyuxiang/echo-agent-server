@@ -11,6 +11,7 @@ import { createDocumentFamily } from '../src/dao/documents.js'
 import { createUser } from '../src/dao/users.js'
 import { ensureOrgScope } from '../src/server.js'
 import { callStructuredChat } from '../src/models/structured-chat.js'
+import { AutomaticProjectMemory } from '../src/projects/automatic-memory.js'
 
 vi.mock('../src/models/structured-chat.js', () => ({ callStructuredChat: vi.fn() }))
 
@@ -31,6 +32,8 @@ async function invite(id: string, username: string, role = 'collaborator') {
   return request('owner', 'POST', `/api/v1/projects/${id}/members`, { username, role })
 }
 beforeEach(async () => {
+  // 分工与自动记忆共用模型入口，本组只为分工请求安排模型响应。
+  vi.spyOn(AutomaticProjectMemory.prototype, 'enqueue').mockImplementation(() => {})
   vi.mocked(callStructuredChat).mockReset().mockResolvedValue(null)
   dir = mkdtempSync(join(tmpdir(), 'echo-assignments-'))
   db = openDb({ path: ':memory:' })
@@ -50,6 +53,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   await app?.close()
+  vi.restoreAllMocks()
   db.close()
   rmSync(dir, { recursive: true, force: true })
 })

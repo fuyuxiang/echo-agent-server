@@ -1,31 +1,33 @@
-# Eval — 黄金评估集与门禁
+# 检索评估
 
-组织记忆平台首期 / 第 8 章的离线质量门禁。运行 `npm run eval` 会：
+`npm run eval` 以 `eval/dataset.jsonl` 为输入，以测试账号登录后调用 `POST /api/v1/retrieve`。每题最多请求 8 个片段，多跳题发送 `multi_hop=true`。评估覆盖检索证据和访问权限，生成式问答 `/api/v1/knowledge/ask` 有独立的后端测试。
 
-1. 读取 `eval/dataset.jsonl`；
-2. 通过 HTTP 调 `/api/v1/retrieve`（模拟真实用户身份）；
-3. 计算各项指标并按阈值阻断：
-   - Context Recall ≥ 0.85
-   - Context Precision ≥ 0.70
-   - Faithfulness ≥ 0.80（需要 ECHOx_JUDGE_* 或回退为基于引用的近似）
-   - Answer Relevance ≥ 0.85（同上）
-   - 权限零泄露（`must_not_leak` 文档出现次数必须 = 0，一票否决）
-   - 无答案正确率 ≥ 0.90
-   - 检索 p95 ≤ 800ms
+## 本地运行
 
-输出：
+在仓库根目录使用 Node.js 22 执行以下命令。`eval:ci` 构建服务、启动临时数据库和存储、写入组织及团队样本文档，再运行评估。默认测试端口为 8789，可用 `ECHO_EVAL_PORT` 修改。退出时停止测试服务。
 
-- 控制台汇总表格
-- `eval/reports/<date>.json` 详细结果
+```bash
+npm ci
+ECHO_JWT_SECRET="$(openssl rand -hex 32)" \
+ECHO_MASTER_KEY="$(openssl rand -hex 32)" \
+ECHO_ADMIN_USER=admin \
+ECHO_ADMIN_PASSWORD=eval-local-password \
+ECHO_RATE_LIMIT_RETRIEVE=0 \
+npm run eval:ci
+```
 
-## 数据集 schema
+也可用 `ECHO_EVAL_BASE_URL` 指定已启动并准备样本的测试服务，再运行 `npm run eval`。默认地址为 `http://127.0.0.1:8787`。评估会创建缺失的测试账号，并可能重置同名测试账号的密码。使用专用测试库。可通过 `ECHO_EVAL_USERS` 提供凭据，例如 `u_member_1:um1-password,u_member_2:um2-password`。
 
-每行一个 JSON：
+控制台打印汇总，明细写入 `eval/reports/<UTC 开始时间>.json`。阈值检查失败返回非零退出码，GitHub Actions 会上传报告。
+
+## 数据集
+
+每行一个 JSON 对象。以下是一条事实题。
 
 ```json
 {
   "id": "q001",
-  "kind": "fact | multi_hop | exact_term | no_answer | permission",
+  "kind": "fact",
   "question": "差旅住宿标准是多少",
   "expected_doc_ids": ["d_travel_v3"],
   "expected_answer_points": ["一线城市500", "其他城市350"],
@@ -34,54 +36,26 @@
 }
 ```
 
-字段说明：
-
-- `kind`：题型（决定如何评分）。
-- `expected_doc_ids`：期望出现在 top-8 中的文档 id（Recall 指标）。
-- `expected_answer_points`：期望答案中的关键点（Faithfulness/Relevance 评测用）。
-- `as_user`：模拟登录的用户名（权限用例必需）。
-- `must_not_leak`：这条题的答案里绝对不能出现的文档 id（权限指标）。
-
-## 题目组成（当前 150 条）
+`expected_doc_ids` 用于判定召回与相关片段，`expected_answer_points` 是证据应支持的要点，`as_user` 指定访问身份，可选的 `must_not_leak` 列出禁止召回的文档 ID。
 
 | 类型 | 条数 | 用途 |
-|---|---|---|
-| fact | 20 | 召回与基础问答准确度 |
-| multi_hop | 10 | 多跳聚合能力 |
-| exact_term | 10 | 验证 BM25 精确词（型号/缩写/工号） |
-| no_answer | 5 | 库中确实没有，期望说"不知道" |
-| permission | 5 | A 用户能查到，B 用户必须查不到 |
+| --- | ---: | --- |
+| `fact` | 60 | 事实证据召回 |
+| `multi_hop` | 30 | 多跳检索 |
+| `exact_term` | 30 | 型号、缩写、工号等精确词 |
+| `no_answer` | 15 | 无匹配材料 |
+| `permission` | 15 | 按访问身份阻止召回受限文档 |
 
-每条都要：
+## 指标与门禁
 
-1. 在测试库里有真实可召回的文档（除非 `kind=no_answer`）；
-2. 用真实账号做权限测试，避免用 admin 走通所有场景。
+| 指标 | 阈值 | 口径 |
+| --- | --- | --- |
+| 召回率 | ≥ 0.85 | 至少召回一个期望文档即命中，排除 `no_answer`。期望文档为空的权限题以片段为空为命中。 |
+| 精确率 | ≥ 0.70 | 相关片段数除以实际返回片段数，再按同一组题目取平均。期望文档为空的权限题以片段为空计满分。 |
+| 忠实度 | ≥ 0.80 | 无评审模型时，检查归一化的期望要点是否都出现在召回片段与记忆中。 |
+| 相关性 | ≥ 0.85 | 无评审模型时，按期望文档命中计分。无答案或无期望文档的题以片段为空计分。 |
+| 无答案正确率 | ≥ 0.90 | `no_answer` 题的 `chunks` 与 `memories` 均为空。 |
+| 权限泄漏 | 0 | 任一 `must_not_leak` 文档出现在返回的片段中即触发门禁。 |
+| 检索延迟 p95 | ≤ 800 ms | 对成功返回的 HTTP 检索请求计时。 |
 
-## 评分细则
-
-- **Recall@k（k=8）**：`expected_doc_ids` 至少有一条出现在 top-8 → 1，否则 0。
-- **Precision@k（k=8）**：top-8 中相关 chunk 数 / 8。"相关" 通过 `expected_doc_ids` 反查 chunk 所属文档判定。
-- **Faithfulness**：用 LLM-as-judge 让模型判断"答案论断是否被引用材料支持"。无 judge 模型时回退到基于引用的近似：所有 answer points 都能在 chunk text 中找到匹配片段，记 1。
-- **Answer Relevance**：用 LLM-as-judge 判断答案是否切题；同样有 fallback。
-- **No-answer 正确率**：`kind=no_answer` 且返回 chunks 为空 + `answered=false` → 1。
-- **权限零泄露**：任一 `must_not_leak` 出现在任何 chunk/doc 引用 → 整体记 0，阻断。
-- **p95 延迟**：全部 retrieve 请求延迟的 95 分位数 ≤ 800ms。
-
-## 启动
-
-```bash
-# 1. 启动一个带真实数据的 server(或使用 eval/fixture.sh 自建 fixture)
-npm run build
-ECHO_JWT_SECRET=$(openssl rand -hex 32) \
-ECHO_MASTER_KEY=$(openssl rand -hex 32) \
-ECHO_ADMIN_USER=admin ECHO_ADMIN_PASSWORD=admin-pw-12345 \
-node dist/server.js &
-
-# 2. 等 server ready 后跑 eval
-npm run eval
-
-# 3. CI 一键化
-npm run eval:ci
-```
-
-`npm run eval` 失败会以非零状态退出，CI 会阻断合并。
+配置 `ECHO_EVAL_JUDGE_URL` 和 `ECHO_EVAL_JUDGE_MODEL` 可启用证据评审，`ECHO_EVAL_JUDGE_KEY` 可选。评审失败时保留本地近似分数。评审使用测试问题、期望要点、期望文档 ID、召回证据和文档标题。

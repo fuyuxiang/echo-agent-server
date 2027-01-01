@@ -741,11 +741,13 @@ describe('opt-in Echo answers', () => {
     } finally { fetcher.mockRestore() }
   })
 
-  it('blocks selected documents when only screenshots are enabled, including quotes and queued work',async()=>{
+  it('blocks selected documents and screenshots when document analysis is disabled, including queued work',async()=>{
     const path = conversation((await project()).id)
     const doc = {name:'私有正文.txt',mime:'text/plain',base64:Buffer.from('DISABLED_CONTENT').toString('base64')}
     app.deps.cfg.projectEchoDocuments = false
-    expect((await request('owner','GET','/api/v1/projects/capabilities')).json().data.projectEchoDocuments).toBe(false)
+    const capabilities = (await request('owner','GET','/api/v1/projects/capabilities')).json().data
+    expect(capabilities.projectEchoDocuments).toBe(false)
+    expect(capabilities.documentPlanVersion).toBeUndefined()
     const stored = (await request('owner','POST',path,{clientRequestId:randomUUID(),text:'分享',files:[doc]})).json().data
     const reply = {source:'reply',messageId:stored.id,revision:stored.revision,fileId:stored.files[0].id}
     expect((await request('owner','POST',path,{...draft([reply]),replyTo:stored.id})).statusCode).toBe(409)
@@ -759,11 +761,8 @@ describe('opt-in Echo answers', () => {
       const messages = (await request('owner','GET',path)).json().data.messages
       expect(messages.find((m:any)=>m.id===pending.json().data.id)?.echoCancelled).toBe(true)
     },{timeout:5000})
-    app.deps.vlmClient = {configured:true,model:'test',caption:vi.fn(async ()=>'SCREENSHOT')}
-    vi.mocked(callStructuredChat).mockResolvedValue({mode:'general',answer:'已读截图'})
-    const result = await request('owner','POST',path,{...draft(),files:[image,doc]})
-    expect(result.statusCode).toBe(409)
-    expect(JSON.stringify(vi.mocked(callStructuredChat).mock.calls.map(call=>call[2].user))).not.toContain('DISABLED_CONTENT')
+    expect((await request('owner','POST',path,{...draft(),files:[image]})).statusCode).toBe(409)
+    expect(callStructuredChat).not.toHaveBeenCalled()
   })
 
   it('rejects consent from a stale vision gateway before saving new messages', async () => {

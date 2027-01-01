@@ -26,20 +26,15 @@ set -euo pipefail
 
 PORT="${ECHO_EVAL_PORT:-8789}"
 LOGFILE="${ECHO_EVAL_LOG:-/tmp/echo-eval-server.log}"
-PIDFILE="/tmp/echo-eval-server.pid"
 DB_PATH="/tmp/echo-eval-$$-db"
 STORAGE_PATH="/tmp/echo-eval-$$-storage"
+server_pid=
 
 cleanup() {
-  if [[ -f "$PIDFILE" ]]; then
-    local pid
-    pid="$(cat "$PIDFILE")"
-    if kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-      sleep 1
-      kill -9 "$pid" 2>/dev/null || true
-    fi
-    rm -f "$PIDFILE"
+  if [[ -n "$server_pid" ]] && kill -0 "$server_pid" 2>/dev/null; then
+    kill "$server_pid" 2>/dev/null || true
+    sleep 1
+    kill -9 "$server_pid" 2>/dev/null || true
   fi
   # 只清理由本次脚本按固定安全前缀创建的隔离数据。
   if [[ "$DB_PATH" == /tmp/echo-eval-*-db ]]; then
@@ -62,25 +57,29 @@ npm run build >/dev/null
 
 echo "[eval:ci] 启动 server (port=$PORT, log=$LOGFILE)..."
 ECHO_PORT="$PORT" \
+ECHO_HOST=127.0.0.1 \
 ECHO_DB_PATH="$DB_PATH" \
 ECHO_STORAGE_DIR="$STORAGE_PATH" \
 ECHO_DISABLE_LOGIN_THROTTLE=1 \
 node dist/server.js >"$LOGFILE" 2>&1 &
-echo $! > "$PIDFILE"
+server_pid=$!
 
 # 等待 health
-for i in {1..40}; do
-  if curl -sf "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null; then
+deadline=$((SECONDS + 90))
+ready=0
+while (( SECONDS < deadline )) && kill -0 "$server_pid" 2>/dev/null; do
+  if curl --noproxy '*' --max-time 2 -sf "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null; then
     echo "[eval:ci] server ready"
+    ready=1
     break
   fi
   sleep 0.5
-  if [[ $i -eq 40 ]]; then
-    echo "[eval:ci] server 启动超时,请查看 $LOGFILE" >&2
-    tail -50 "$LOGFILE" >&2 || true
-    exit 3
-  fi
 done
+if [[ "$ready" != 1 ]]; then
+  echo "[eval:ci] server 未就绪,请查看 $LOGFILE" >&2
+  tail -50 "$LOGFILE" >&2 || true
+  exit 3
+fi
 
 echo "[eval:ci] 灌 fixture 库..."
 ECHO_DB_PATH="$DB_PATH" \

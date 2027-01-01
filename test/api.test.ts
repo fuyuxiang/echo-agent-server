@@ -499,7 +499,8 @@ describe('健康检查', () => {
       const system = (await app.inject({url:'/api/v1/admin/system', headers})).json().data
       expect(system).toMatchObject({documentParse:{status:'ready'}, wordRender:{status:'disabled'}, documentVision:{status:'disabled'}})
       const health = (await app.inject({url:'/api/v1/health'})).json()
-      expect(health).toMatchObject({ok:true, wordRender:system.wordRender, documentParse:system.documentParse})
+      expect(health).toMatchObject({ok:true, documentPolicy:{mainOnly:true, planner:true},
+        wordRender:system.wordRender, documentParse:system.documentParse})
       expect(JSON.stringify(health)).not.toMatch(/SECRET|FIRST|SECOND/)
       expect(fetch).not.toHaveBeenCalled()
     } finally { fetch.mockRestore(); await app.close(); db.close() }
@@ -510,7 +511,8 @@ describe('健康检查', () => {
     try {
       const path = '/api/v1/admin/slide-render/check'
       const health = (await app.inject({ url:'/api/v1/health' })).json()
-      expect(health).toMatchObject({ok:true, slideRender:{status:'disabled', checkedAt:null}})
+      expect(health).toMatchObject({ok:true, documentPolicy:{mainOnly:true, planner:false},
+        slideRender:{status:'disabled', checkedAt:null}})
       expect((await app.inject({method:'POST', url:path})).statusCode).toBe(401)
       const member = bearer((await login(app,'alice','alice-password')).accessToken)
       expect((await app.inject({method:'POST', url:path, headers:member})).statusCode).toBe(403)
@@ -536,10 +538,11 @@ describe('健康检查', () => {
   })
 
   it('返回 schema 版本', async () => {
-    const { app } = await setup()
+    const { app, db } = await setup()
     const res = await app.inject({ method: 'GET', url: '/api/v1/health' })
     expect(res.statusCode).toBe(200)
-    expect(res.json().schemaVersion).toBeGreaterThan(0)
+    expect(res.json().schemaVersion).toBe(db.pragma('user_version', { simple: true }))
+    expect(res.json().schemaVersion).toBeGreaterThanOrEqual(42)
     expect(res.json().models).toMatchObject({
       productionReady: false,
       mode: 'degraded'
